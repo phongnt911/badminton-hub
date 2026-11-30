@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $observerPath = Join-Path $PSScriptRoot 'firefox_native_window_observer.ps1'
+$commonPath = Join-Path $PSScriptRoot 'firefox_headed_common.ps1'
 $reproPath = Join-Path $PSScriptRoot 'firefox_native_repro.ps1'
 $probePath = Join-Path $PSScriptRoot 'firefox_headed_input_probe.js'
 $softConfigPath = Join-Path $repoRoot 'docs\reviews\bh07\web_v2_20261113_evidence\firefox-software-config.json'
@@ -854,7 +855,7 @@ try {
     }
 
     Invoke-Control 'nr1_pid_session_binding_ambiguity_and_timestamp' {
-        Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @('Select-PlaywrightFirefoxPids', 'Test-MsPlaywrightFirefoxPath', 'Update-TrackedFirefoxPids')
+        Import-ScriptFunctionsFromAst -ScriptPath $commonPath -FunctionNames @('Select-PlaywrightFirefoxPids', 'Test-MsPlaywrightFirefoxPath', 'Update-TrackedFirefoxPids')
         $openUtc = [datetime]::SpecifyKind([datetime]'2026-11-30T13:00:00', [System.DateTimeKind]::Utc)
         $expectedCache = 'C:\Users\u\AppData\Local\ms-playwright'
 
@@ -986,13 +987,18 @@ try {
     }
 
     Invoke-Control 'nr2_nr3_nr4_nr5_nr6_live_runner_end_to_end_behaviors' {
+        Import-ScriptFunctionsFromAst -ScriptPath $commonPath -FunctionNames @(
+            'Fail-Guard', 'Test-OutDirSafeAndCreateUniqueRunDir', 'Get-ExpectedPlaywrightCacheRoot',
+            'Test-MsPlaywrightFirefoxPath', 'Expand-OwnedLauncherMap', 'Select-PlaywrightFirefoxPids',
+            'Update-TrackedFirefoxPids', 'ConvertFrom-PlaywrightRunCodeOutput', 'Build-ObserverRollup',
+            'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe', 'Format-CmdArgument',
+            'Test-SafeCmdArgument', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess',
+            'Invoke-BoundedProcess', 'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot',
+            'Invoke-ProcessSnapshotBounded', 'Assert-WrittenFileSha256'
+        )
         Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @(
-            'Fail-Guard', 'Invoke-ReproSchedule', 'Test-StrictSoftwareConfig', 'Test-OutDirSafeAndCreateUniqueRunDir',
-            'Test-LoopbackBaseUrl', 'Get-ExpectedPlaywrightCacheRoot', 'Test-MsPlaywrightFirefoxPath', 'Select-PlaywrightFirefoxPids',
-            'Update-TrackedFirefoxPids', 'New-ReproDriverText', 'ConvertFrom-PlaywrightRunCodeOutput', 'Test-ExactZeroInt',
-            'Test-ProbeSafetyAndOutcome', 'Build-ObserverRollup', 'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe',
-            'Format-CmdArgument', 'Test-SafeCmdArgument', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess', 'Invoke-BoundedProcess',
-            'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot', 'Invoke-ProcessSnapshotBounded', 'Assert-WrittenFileSha256'
+            'Invoke-ReproSchedule', 'Test-StrictSoftwareConfig', 'Test-LoopbackBaseUrl',
+            'New-ReproDriverText', 'Test-ExactZeroInt', 'Test-ProbeSafetyAndOutcome'
         )
 
         # NR4: Strict software config validation rejects extra args/proxy/prefs
@@ -1557,14 +1563,18 @@ Write-Output '$passProbeJsonF'
     }
 
     Invoke-Control 'nr15_pretruncation_summary_and_unknown_rollup' {
-        Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @(
-            'Invoke-ReproSchedule', 'Build-ObserverRollup', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess',
-            'Invoke-BoundedProcess', 'Invoke-ProcessSnapshotBounded', 'Test-StrictSoftwareConfig', 'Test-OutDirSafeAndCreateUniqueRunDir',
-            'Test-LoopbackBaseUrl', 'Get-ExpectedPlaywrightCacheRoot', 'Test-MsPlaywrightFirefoxPath', 'Select-PlaywrightFirefoxPids',
-            'Update-TrackedFirefoxPids', 'New-ReproDriverText', 'ConvertFrom-PlaywrightRunCodeOutput', 'Test-ExactZeroInt',
-            'Test-ProbeSafetyAndOutcome', 'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe',
-            'Format-CmdArgument', 'Test-SafeCmdArgument', 'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot',
+        Import-ScriptFunctionsFromAst -ScriptPath $commonPath -FunctionNames @(
+            'Build-ObserverRollup', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess',
+            'Invoke-BoundedProcess', 'Invoke-ProcessSnapshotBounded', 'Test-OutDirSafeAndCreateUniqueRunDir',
+            'Get-ExpectedPlaywrightCacheRoot', 'Test-MsPlaywrightFirefoxPath', 'Expand-OwnedLauncherMap',
+            'Select-PlaywrightFirefoxPids', 'Update-TrackedFirefoxPids', 'ConvertFrom-PlaywrightRunCodeOutput',
+            'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe', 'Format-CmdArgument',
+            'Test-SafeCmdArgument', 'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot',
             'Assert-WrittenFileSha256', 'Fail-Guard'
+        )
+        Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @(
+            'Invoke-ReproSchedule', 'Test-StrictSoftwareConfig', 'Test-LoopbackBaseUrl',
+            'New-ReproDriverText', 'Test-ExactZeroInt', 'Test-ProbeSafetyAndOutcome'
         )
 
         # 1) Observer with MaxWindows=1, 2 target HWNDs where foreground is clear and truncated background HWND is occluded
@@ -1738,14 +1748,18 @@ Write-Output '$passProbeJsonF'
     }
 
     Invoke-Control 'nr9_isolated_mutants_and_capture_to_receipt' {
-        Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @(
-            'Invoke-ReproSchedule', 'Build-ObserverRollup', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess',
-            'Invoke-BoundedProcess', 'Invoke-ProcessSnapshotBounded', 'Test-StrictSoftwareConfig', 'Test-OutDirSafeAndCreateUniqueRunDir',
-            'Test-LoopbackBaseUrl', 'Get-ExpectedPlaywrightCacheRoot', 'Test-MsPlaywrightFirefoxPath', 'Select-PlaywrightFirefoxPids',
-            'Update-TrackedFirefoxPids', 'New-ReproDriverText', 'ConvertFrom-PlaywrightRunCodeOutput', 'Test-ExactZeroInt',
-            'Test-ProbeSafetyAndOutcome', 'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe',
-            'Format-CmdArgument', 'Test-SafeCmdArgument', 'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot',
+        Import-ScriptFunctionsFromAst -ScriptPath $commonPath -FunctionNames @(
+            'Build-ObserverRollup', 'Start-BoundedChildProcess', 'Complete-BoundedChildProcess',
+            'Invoke-BoundedProcess', 'Invoke-ProcessSnapshotBounded', 'Test-OutDirSafeAndCreateUniqueRunDir',
+            'Get-ExpectedPlaywrightCacheRoot', 'Test-MsPlaywrightFirefoxPath', 'Expand-OwnedLauncherMap',
+            'Select-PlaywrightFirefoxPids', 'Update-TrackedFirefoxPids', 'ConvertFrom-PlaywrightRunCodeOutput',
+            'Get-BytesSha256Hex', 'Get-TextSha256Hex', 'Write-Utf8NoBomSafe', 'Format-CmdArgument',
+            'Test-SafeCmdArgument', 'Invoke-ObserverSampleBounded', 'Get-LocalProcessesSnapshot',
             'Assert-WrittenFileSha256', 'Fail-Guard'
+        )
+        Import-ScriptFunctionsFromAst -ScriptPath $reproPath -FunctionNames @(
+            'Invoke-ReproSchedule', 'Test-StrictSoftwareConfig', 'Test-LoopbackBaseUrl',
+            'New-ReproDriverText', 'Test-ExactZeroInt', 'Test-ProbeSafetyAndOutcome'
         )
         Import-ScriptFunctionsFromAst -ScriptPath $observerPath -FunctionNames @(
             'Initialize-Win32ObserverType', 'Convert-Win32SnapshotToInputData', 'Build-ObserverOutput', 'Format-HwndHex',
@@ -1754,8 +1768,8 @@ Write-Output '$passProbeJsonF'
 
         # 1) NR9 / NR1 single-line cutoff mutant sensitivity check
         $tks = $null; $prsErr = $null
-        $reproAst = [System.Management.Automation.Language.Parser]::ParseFile($reproPath, [ref]$tks, [ref]$prsErr)
-        $selAst = $reproAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Select-PlaywrightFirefoxPids' }, $true) | Select-Object -First 1
+        $commonAst = [System.Management.Automation.Language.Parser]::ParseFile($commonPath, [ref]$tks, [ref]$prsErr)
+        $selAst = $commonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Select-PlaywrightFirefoxPids' }, $true) | Select-Object -First 1
         Assert-True ($null -ne $selAst) "Select-PlaywrightFirefoxPids AST found"
         $cutoffCount = ([regex]::Matches($selAst.Extent.Text, 'if\s*\(\$createdUtc\s*-lt\s*\$cutoffUtc\)')).Count
         Assert-Equal $cutoffCount 1 "exact single cutoff check line in Select-PlaywrightFirefoxPids"
@@ -1928,7 +1942,7 @@ Write-Output '$passProbeJsonF'
         Assert-Equal $snapStabMut.SnapshotStable $true "disconnected capture mutant leaks SnapshotStable=true"
 
         # 4) NR15 single-line rollup mutant: dropping $cannotConcludeNegative wrongly concludes false on missing target_summary
-        $rollupAst = $reproAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Build-ObserverRollup' }, $true) | Select-Object -First 1
+        $rollupAst = $commonAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Build-ObserverRollup' }, $true) | Select-Object -First 1
         Assert-True ($null -ne $rollupAst) "Build-ObserverRollup AST found"
         $negPattern = '\$cannotConcludeNegative\s*=\s*\(\$validDuringCount\s*-eq\s*0\)\s*-or\s*\(\$excludedDuringCount\s*-gt\s*0\)'
         Assert-Equal ([regex]::Matches($rollupAst.Extent.Text, $negPattern)).Count 1 "exact single negative-gate line in Build-ObserverRollup"
@@ -1942,8 +1956,10 @@ Write-Output '$passProbeJsonF'
 
     Invoke-Control 'static_safety_ast_finally_close_and_no_unowned_kill' {
         Assert-True (Test-Path -LiteralPath $observerPath -PathType Leaf) "observer exists"
+        Assert-True (Test-Path -LiteralPath $commonPath -PathType Leaf) "common exists"
         Assert-True (Test-Path -LiteralPath $reproPath -PathType Leaf) "repro exists"
         $obsSrc = Get-Content -LiteralPath $observerPath -Raw -Encoding UTF8
+        $commonSrc = Get-Content -LiteralPath $commonPath -Raw -Encoding UTF8
         $repSrc = Get-Content -LiteralPath $reproPath -Raw -Encoding UTF8
 
         foreach ($banned in @('GetWindowText', 'GetWindowTextLength', 'GetClassName', 'CopyFromScreen', 'BitBlt', 'PrintWindow', 'MainWindowTitle', 'MainModule', 'ProcessName')) {
@@ -1951,10 +1967,14 @@ Write-Output '$passProbeJsonF'
         }
         foreach ($bannedKill in @('Stop-Process', 'taskkill', 'Terminate(')) {
             Assert-True (-not $repSrc.Contains($bannedKill)) "Runner must not kill unowned processes via $bannedKill"
+            Assert-True (-not $commonSrc.Contains($bannedKill)) "Common helpers must not kill unowned processes via $bannedKill"
         }
 
         # AST inspection of TryStatementAst.Finally specifically inside Invoke-ReproSchedule (no cross-block regex)
         $tokens = $null; $errs = $null
+        $cTokens = $null; $cErrs = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseFile($commonPath, [ref]$cTokens, [ref]$cErrs)
+        Assert-Equal ($cErrs.Count) 0 "common script parses cleanly"
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($reproPath, [ref]$tokens, [ref]$errs)
         Assert-Equal ($errs.Count) 0 "repro script parses cleanly"
         $invokeFn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReproSchedule' }, $true) | Select-Object -First 1
@@ -1980,6 +2000,7 @@ $summary = [ordered]@{
     failed_controls = $script:FailedControls
     file_sha256     = [ordered]@{
         observer = Get-FileSha256Lower -FilePath $observerPath
+        common   = Get-FileSha256Lower -FilePath $commonPath
         repro    = Get-FileSha256Lower -FilePath $reproPath
         controls = Get-FileSha256Lower -FilePath $PSCommandPath
         probe    = Get-FileSha256Lower -FilePath $probePath
