@@ -49,3 +49,6 @@ app.*.map.json
 
 # Local Playwright output can contain auth forms and private fixture values.
 .playwright-cli/
+
+# Claude Code skill junctions created by 'npx skills' (source of truth: .agents/skills + skills-lock.json)
+.claude/skills/
