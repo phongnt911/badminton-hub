@@ -1,0 +1,22 @@
+{
+  "captured_at_utc": "2026-11-30T15:54:40.3663759Z",
+  "note": "Post-run checks captured after cleanup, at the time of the RR1 correction; intermediate state between cleanup and capture not separately recorded",
+  "containers_initial": [
+    "/bh07-android-db exited",
+    "/bh07-android-auth exited",
+    "/bh07-android-rest exited",
+    "/bh07-android-kong exited"
+  ],
+  "containers_final": [
+    "bh07-android-kong=exited",
+    "bh07-android-rest=exited",
+    "bh07-android-auth=exited",
+    "bh07-android-db=exited"
+  ],
+  "loopback_server_processes": 0,
+  "port_8088_listening": false,
+  "playwright_cli_list": "(no browsers)",
+  "ms_playwright_firefox_processes": 0,
+  "credentials_submitted": false,
+  "business_fixture_created": false
+}

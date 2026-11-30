@@ -1,0 +1,9 @@
+{
+  "reused_profile_source": "7614c6a79984e3d73653cc5ec4cbd0e4164dd8a5",
+  "expected_from": "docs/reviews/bh07/firefox_headed_input_20261117_evidence/served-build-verification.json",
+  "disk_artifacts_match": 39,
+  "http_served_artifacts_match": 39,
+  "server": "python -I -m http.server 8088 --bind 127.0.0.1 --directory build/web",
+  "fresh_build": false,
+  "http_verification_method": "In-session: each of 39 artifacts fetched over http://127.0.0.1:8088 and SHA-256 of the response body compared to the 17/11 manifest; aggregate result 39/39 recorded; per-artifact HTTP hash table was not retained (server log shows HTTP 200 for all 39 paths)"
+}
