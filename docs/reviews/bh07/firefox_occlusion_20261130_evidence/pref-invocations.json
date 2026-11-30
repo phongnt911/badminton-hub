@@ -1,0 +1,58 @@
+[
+  {
+    "case": "occl30-prefoff-1",
+    "config": ".build/bh07-firefox-headed-input/occlusion-off-final-config.json",
+    "config_sha256": "61fc4305bed23d9a68e1229ae86139ad0db07a0df6a4eccef8b50619e076acd2",
+    "driver_sha256": "1f473dc9baf16636f0c36d88e46391e370b525875552b9ff3477d5cffd484586",
+    "occluder_alive": true,
+    "open_exit": 0,
+    "firefox_pid_count": 8,
+    "observer_ok": true,
+    "foreground_in_target_tree": true,
+    "any_occluder": true,
+    "probe_exit": 0,
+    "close_exit": 0
+  },
+  {
+    "case": "occl30-prefon-1",
+    "config": ".build/bh07-firefox-headed-input/occlusion-on-control-config.json",
+    "config_sha256": "177d173ba92689150c59754d7b5dc53cd43f6db0719c8f4c1b63a08cab820c50",
+    "driver_sha256": "26b7fb1e670216386ee2be32c9957b02de78309698796fa6f0aa20a5d64434da",
+    "occluder_alive": true,
+    "open_exit": 0,
+    "firefox_pid_count": 8,
+    "observer_ok": true,
+    "foreground_in_target_tree": true,
+    "any_occluder": true,
+    "probe_exit": 0,
+    "close_exit": 0
+  },
+  {
+    "case": "occl30-prefoff-2",
+    "config": ".build/bh07-firefox-headed-input/occlusion-off-final-config.json",
+    "config_sha256": "61fc4305bed23d9a68e1229ae86139ad0db07a0df6a4eccef8b50619e076acd2",
+    "driver_sha256": "6606de3dfc63cfe2604343737cf65b559ceca69bbd7d663fbe1ff260e11a2347",
+    "occluder_alive": true,
+    "open_exit": 0,
+    "firefox_pid_count": 8,
+    "observer_ok": true,
+    "foreground_in_target_tree": true,
+    "any_occluder": true,
+    "probe_exit": 0,
+    "close_exit": 0
+  },
+  {
+    "case": "occl30-prefon-2",
+    "config": ".build/bh07-firefox-headed-input/occlusion-on-control-config.json",
+    "config_sha256": "177d173ba92689150c59754d7b5dc53cd43f6db0719c8f4c1b63a08cab820c50",
+    "driver_sha256": "d652a36375f6b18b08e1887b4128bce4f71abcda20b5d2bd91b55f7fd128647e",
+    "occluder_alive": true,
+    "open_exit": 0,
+    "firefox_pid_count": 8,
+    "observer_ok": true,
+    "foreground_in_target_tree": true,
+    "any_occluder": true,
+    "probe_exit": 0,
+    "close_exit": 0
+  }
+]

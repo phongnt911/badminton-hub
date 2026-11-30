@@ -17,6 +17,7 @@ Continuation of [17/11 plan](2026-11-17-bh07-firefox-headed-input.md) and [runti
 - [x] AGY delivers phase 1; Codex reviews delta (P0/P1/P2), max 3 rounds. R1–R3 Chưa đạt, R4 Đạt offline; NR16 P2 fixed directly by Codex. Source `32de639`, 16/16 controls PASS.
 - [x] Orchestrator commits clean source, starts stopped local containers + loopback server for existing 39 profile artifacts (hash re-verified), root DB fingerprint before/after, runs repro (default-baseline ×5, software-baseline ×5 interleaved), restores containers stopped.
 - [x] Publish dated evidence report; correlate native state to PASS/FAIL. 10/10 PASS, failure not reproduced, no FAIL to correlate; cause UNKNOWN. [Runtime](../../reviews/bh07/firefox_native_repro_runtime_20261130.md), [review](../../reviews/bh07/firefox_native_repro_runtime_review_20261130.md) Đạt after RR1–RR5 corrections.
-- [ ] Not started: controlled occlusion/background negative experiment (needs owner decision).
+- [x] Controlled occlusion experiment (owner approved 30/11): occluded 8/8 FAIL where tracking not disabled, unoccluded 2/2 PASS, occluded + tracking disabled 2/2 PASS. [Report](../../reviews/bh07/firefox_occlusion_runtime_20261130.md), [review](../../reviews/bh07/firefox_occlusion_runtime_review_20261130.md).
+- [ ] Not started: harness correction for headed Firefox lifecycle runs (unoccluded precondition via observer, or declared pref off), then rerun lifecycle/offline/retry. Needs owner approval; AGY implements, Codex reviews.
 
 Limits unchanged: expired local anon key (renewal policy-blocked) ⇒ no-submit UI only, no Guest authorization/lifecycle acceptance. No app/backend/schema change, no main merge/deploy/pilot/BH-08, no risk acceptance. Full V2/V2b/BH-07/V8 remains unaccepted.

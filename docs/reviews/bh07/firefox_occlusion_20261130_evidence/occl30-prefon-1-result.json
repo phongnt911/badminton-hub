@@ -1,0 +1,32 @@
+{
+  "case": "occl30-prefon-1",
+  "status": "FAIL",
+  "account_tab_click_timeout_mentions": 2,
+  "auth_or_mutation_request_count": 0,
+  "probe_log_sha256": "739f0f699f5063ab8340296bbb58e8eb1eb4e347a441d9302d0d97fb32aaa9e7",
+  "screenshots": [
+    {
+      "name": "occl30-prefon-1-failure.png",
+      "bytes": 6104,
+      "sha256": "2a20fd7c788748dd6c7f7d600f17c5af2e3c60c5f1a6c26434488f36646e9887"
+    },
+    {
+      "name": "occl30-prefon-1-home.png",
+      "bytes": 6104,
+      "sha256": "2a20fd7c788748dd6c7f7d600f17c5af2e3c60c5f1a6c26434488f36646e9887"
+    }
+  ],
+  "classification_method": "final probe JSON after \"### Result\": ok, status, all step statuses, safety_checks; screenshots are corroboration only",
+  "probe_ok": false,
+  "step_statuses": {
+    "account_tab_click": "FAIL",
+    "account_guest_view": "NOT_RUN",
+    "login_cta_click": "NOT_RUN",
+    "login_dialog_open": "NOT_RUN",
+    "email_input": "NOT_RUN",
+    "password_input": "NOT_RUN",
+    "post_input_tab_blur": "NOT_RUN"
+  },
+  "auth_storage_key_count": 0,
+  "source_driver": "17/11 .build/bh07-firefox-headed-input/driver-occlusion-off-final.js, sha256 a1e0bf442fc7373068e1e438a284d1e335cc2aceb6832910399917c662e69c28; executed copy only renames screenshot prefix"
+}

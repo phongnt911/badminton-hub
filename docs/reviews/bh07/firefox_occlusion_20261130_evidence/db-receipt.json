@@ -1,0 +1,15 @@
+{
+  "equal": true,
+  "public_tables": 21,
+  "public_rows": 94,
+  "auth_refresh_sequence": [
+    98,
+    98
+  ],
+  "raw_file_sha256_before": "fa9ce7b45b62716bb30ae318e16ffc09c0d99ec7f5987f4829f66f8082088c35",
+  "raw_file_sha256_after": "fa9ce7b45b62716bb30ae318e16ffc09c0d99ec7f5987f4829f66f8082088c35",
+  "fingerprint_sha256": "033af7d4b349b24c0261948d845f0a6addbd78d73f444c43e0890eaf58c9b20c",
+  "fingerprint_sha256_formula": "sha256 of json.dumps(fingerprint, sort_keys=True) default separators, no trailing newline",
+  "method": "scripts/bh07_appheap/disposable_instructions_fixture.capture_fingerprint via docker exec bh07-android-db",
+  "scope": "covers all three occlusion sub-runs (occluded x6, control x2, pref contrast x4)"
+}

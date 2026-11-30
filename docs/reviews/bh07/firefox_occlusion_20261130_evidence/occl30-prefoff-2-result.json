@@ -1,0 +1,32 @@
+{
+  "case": "occl30-prefoff-2",
+  "status": "PASS",
+  "account_tab_click_timeout_mentions": 0,
+  "auth_or_mutation_request_count": 0,
+  "probe_log_sha256": "6f9d6152b10852b422c97679b5e939f31bfcc5bd060849b3304e1c52a86ae122",
+  "screenshots": [
+    {
+      "name": "occl30-prefoff-2-home.png",
+      "bytes": 44064,
+      "sha256": "d1ae7e626ebb557144630e80ec36d9bf57e29b43a14dccbb96943f6466009809"
+    },
+    {
+      "name": "occl30-prefoff-2-login-synthetic.png",
+      "bytes": 44143,
+      "sha256": "877748d38d828ec0feadcddc03ce400bcac2e149a0f92df4050fd31be5f0a8cd"
+    }
+  ],
+  "classification_method": "final probe JSON after \"### Result\": ok, status, all step statuses, safety_checks; screenshots are corroboration only",
+  "probe_ok": true,
+  "step_statuses": {
+    "account_tab_click": "PASS",
+    "account_guest_view": "PASS",
+    "login_cta_click": "PASS",
+    "login_dialog_open": "PASS",
+    "email_input": "PASS",
+    "password_input": "PASS",
+    "post_input_tab_blur": "PASS"
+  },
+  "auth_storage_key_count": 0,
+  "source_driver": "17/11 .build/bh07-firefox-headed-input/driver-occlusion-off-final.js, sha256 a1e0bf442fc7373068e1e438a284d1e335cc2aceb6832910399917c662e69c28; executed copy only renames screenshot prefix"
+}

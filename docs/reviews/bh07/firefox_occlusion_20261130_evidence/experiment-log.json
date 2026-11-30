@@ -1,0 +1,10 @@
+{
+  "occluder_pid": 23352,
+  "occluder_started_utc": "2026-11-30T16:02:53.3544402Z",
+  "occluder_alive_before_runs": true,
+  "occluded_exit": 2,
+  "occluder_alive_after_runs": true,
+  "occluder_stopped_utc": "2026-11-30T16:05:23.0363815Z",
+  "occluder_exited": true,
+  "control_exit": 0
+}
