@@ -1,6 +1,8 @@
 # Backlog triển khai và nghiệm thu
 
-> **Hiện hành 20/10/2026:** BH-06 Đạt tích hợp local tại `318bc52`, **đã merge main tại `e7f7627`** cùng docs/ai. [Xác minh merge](reviews/bh06/main_merge_e7f7627.md). Baseline review: analyze sạch, 190 Flutter +335 DB +7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục **[BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md)** từ main mới nhất; đầu bài đã chuẩn bị, chưa triển khai/nghiệm thu BH-07. Chưa apply staging/production/deploy; các cổng HTTP/JWT/Auth, thiết bị/ngân hàng thật, backup/restore và concurrency HTTP vẫn chưa nghiệm thu.
+> **Hiện hành 30/11/2026: BH-07A Chờ review** tại code/test `908e184` trên `claude/keen-hopper-cjcj6c`: thêm `list_session_history` và `get_session_summary` (RPC đọc, forward migration), audit complete/công nợ sau complete không cần đổi DB. Người triển khai tự chạy: analyze sạch, 190/190 Flutter, 335/335 DB hồi quy, **25/25 BH-07** trên PostgreSQL 16 local (không Docker). [bàn giao](reviews/bh07/bh07a_handoff.md). Chưa Đạt; chờ Codex review. Đề xuất rà soát đặc tả: [proposals](proposals/2026-11-30_spec_review.md).
+
+> **(Trước 30/11/2026)** BH-06 Đạt tích hợp local tại `318bc52`, **đã merge main tại `e7f7627`** cùng docs/ai. [Xác minh merge](reviews/bh06/main_merge_e7f7627.md). Baseline review: analyze sạch, 190 Flutter +335 DB +7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục **[BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md)** từ main mới nhất; đầu bài đã chuẩn bị, chưa triển khai/nghiệm thu BH-07. Chưa apply staging/production/deploy; các cổng HTTP/JWT/Auth, thiết bị/ngân hàng thật, backup/restore và concurrency HTTP vẫn chưa nghiệm thu.
 
 > **(Lịch sử nghiệm thu trước merge) Tích hợp BH-06 (20/10/2026): Đạt tích hợp tại `318bc52`** sau vòng sửa 1, theo [review độc lập](reviews/bh06/review_318bc52.md). Đóng I1/I2; không còn phát hiện mở từ các review BH-06 trong phạm vi kiểm chứng. Reviewer tự chạy analyze sạch, **190 Flutter +335 DB PASS**, **7/7 tích hợp DB**, **3/3 nâng cấp DB**, **2/2 probe reviewer PASS**. Chỉ kết luận trong phạm vi local/PostgreSQL cô lập; HTTP/JWT/Auth thật, thiết bị/ngân hàng thật và các cổng production vẫn NOT RUN. Không tự merge/BH-07/deploy. Các kết luận trước bên dưới là lịch sử.
 
@@ -58,7 +60,7 @@ Cập nhật 16/10/2026: BH-05 đạt review tích hợp tại `d769531` ([revie
 | BH-04 | Buổi chơi, lịch, chia sẻ link | 44 PASS | Đã triển khai |
 | BH-05 | Đăng ký, duyệt, huỷ, điểm danh, lời mời danh sách chờ, bắt đầu buổi | 90 PASS (45 kịch bản × CLEAN/LEGACY) | **Đạt review tích hợp và hồi quy main**, chưa production |
 | BH-06 | Phí/QR/thu tiền/quỹ | 84 PASS; tích hợp 7, nâng cấp 3 | **Đạt tích hợp local, đã merge main e7f7627** |
-| BH-07 | Complete/history/summary/pilot | Chưa chạy BH-07 | **Đầu bài A đã chuẩn bị; chưa triển khai/nghiệm thu** |
+| BH-07 | Complete/history/summary/pilot | BH-07: 25/25 PASS tại 908e184 (local) | **A: Chờ review**; B/C/D chưa làm |
 
 BH-06 A/B/C và tích hợp đã **Đạt local**, merge main `e7f7627`, theo [review](reviews/bh06/review_318bc52.md). BH-07A có [đầu bài](25_BH07_IMPLEMENTATION_HANDOFF.md), chưa triển khai; BH-08/BH-09 chưa giao. Những bảng/phát hiện bên dưới có ngày cũ là lịch sử, không thay trạng thái hiện hành đầu tài liệu.
 

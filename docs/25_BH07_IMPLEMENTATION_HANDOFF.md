@@ -1,6 +1,6 @@
 # BH-07 — buổi hoàn chỉnh, lịch sử, tổng kết và pilot
 
-Ngày 20/10/2026 (Việt Nam). Chủ dự án giao merge BH-06 lên main, cập nhật tiến độ và chuẩn bị prompt triển khai BH-07. Người triển khai: AI triển khai; Codex: giao việc/reviewer độc lập. **Đầu bài đã chuẩn bị; BH-07A chưa triển khai, chưa nghiệm thu.**
+Ngày 20/10/2026 (Việt Nam). Chủ dự án giao merge BH-06 lên main, cập nhật tiến độ và chuẩn bị prompt triển khai BH-07. Người triển khai: AI triển khai; Codex: giao việc/reviewer độc lập. **Cập nhật 30/11/2026: BH-07A Chờ review** tại `908e184` — [bàn giao](reviews/bh07/bh07a_handoff.md). Chưa nghiệm thu; không bắt đầu B trước khi reviewer Đạt A.
 
 ## 1. Nền bắt buộc
 

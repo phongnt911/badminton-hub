@@ -23,6 +23,8 @@ Vai trò làm việc: xem docs/ai/IMPLEMENTER.md (người triển khai) và doc
 
 ## Trạng thái và xác nhận hiện hành
 
+Ngày 30/11/2026: BH-07A Chờ review tại `908e184` ([bàn giao](docs/reviews/bh07/bh07a_handoff.md)); chủ dự án quyết định thu tiền bằng QR + host tự đối chiếu ngân hàng, không liên kết ngân hàng ([đề xuất A1](docs/proposals/2026-11-30_spec_review.md)). Đoạn dưới là trạng thái 20/10.
+
 Ngày 20/10/2026: BH-06 Đạt tích hợp local tại `318bc52`, đã merge vào main tại `e7f7627`; docs/ai có trên main tại `eaeb209`. Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục BH-07A theo `docs/25_BH07_IMPLEMENTATION_HANDOFF.md`; đầu bài đã chuẩn bị, chưa triển khai/nghiệm thu BH-07. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore và concurrency HTTP. Giữ review/bằng chứng cũ theo tested SHA, không coi merge code là deploy.
 
 Sau khi chủ dự án xác nhận thay đổi, ghi quyết định/phạm vi vào tài liệu và bảng trạng thái liên quan trong cùng lượt, đối chiếu bằng chứng, rồi commit/push theo ủy quyền. Không để mục đã được duyệt tiếp tục mang trạng thái chờ quyết định; không biến duyệt tài liệu thành nghiệm thu code hoặc deploy.

@@ -10,7 +10,8 @@ Chủ dự án đã duyệt audit B1–B9/C1/C2 và giao merge BH-06, đồng b�
 - **Hồi quy trên `main` tại `3a34883` đạt**, do reviewer tự chạy trên checkout sạch ([review_main_3a34883.md](reviews/bh05/review_main_3a34883.md)): `flutter analyze` sạch, 137/137 Flutter test, 251/251 DB test (BH-02 33+14, BH-03 48+22, BH-04 44, BH-05 90) trên PostgreSQL cô lập + Auth stub.
 - Chưa kiểm chứng (NOT RUN): PostgREST HTTP/JWT thật với Supabase Auth, thiết bị/browser e2e, apply staging/production, backup/restore, kiểm thử đồng thời qua HTTP thật. Các kết quả trên **không** cho phép deploy production.
 - **BH-06 đã merge main tại `e7f7627`**, chứa review `b3bcfbb` (tested `318bc52`); [xác minh merge](reviews/bh06/main_merge_e7f7627.md). Baseline review: analyze sạch, 190 Flutter +335 DB +7 tích hợp +3 nâng cấp +2 probe PASS. docs/ai có trên main từ `eaeb209`.
-- **Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md)** trên nhánh mới từ main mới nhất. Đầu bài đã chuẩn bị, chưa triển khai; làm A → review → B → review → C → review → D/pilot, không làm hết trong một lượt.
+- **30/11/2026: BH-07A Chờ review** tại `908e184` ([bàn giao](reviews/bh07/bh07a_handoff.md)); bổ sung RPC lịch sử/tổng kết, 25/25 BH-07 + hồi quy xanh ở local. Chờ Codex review trước BH-07B. [Đề xuất rà soát đặc tả/khung](proposals/2026-11-30_spec_review.md) chờ chủ dự án duyệt.
+- **(Trước 30/11) Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md)** trên nhánh mới từ main mới nhất. Đầu bài đã chuẩn bị, chưa triển khai; làm A → review → B → review → C → review → D/pilot, không làm hết trong một lượt.
 - Lịch sử các đợt cập nhật trước nằm ở [STATUS_HISTORY.md](STATUS_HISTORY.md); đó là nhật ký, không phải chỉ dẫn hiện hành.
 
 ## Mục tiêu
