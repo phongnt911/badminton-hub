@@ -1,6 +1,6 @@
 # Hợp đồng thao tác nghiệp vụ
 
-> **Hiện hành 20/10/2026:** Finance DB/RPC, data/provider và UI BH-06 đã Đạt; contract thực tế finance tại §13, không coi toàn bộ đề xuất đích là API live. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> Trạng thái triển khai: xem [STATUS.md](STATUS.md). File này là đặc tả, không phải báo cáo tiến độ.
 
 Phiên bản 1.1 · phân biệt yêu cầu đích §1–9 với contract thực tế BH-03..06 tại §10–13. Finance BH-06 đã Đạt tích hợp local; schema live và mọi endpoint đề xuất chưa được xác nhận chỉ từ tài liệu này.
 
@@ -121,11 +121,11 @@ available_only dựa capacity minus tổng confirmed DB, không count theo playe
 
 ## 9. Làm rõ BH-03
 
-[15_BH03_IMPLEMENTATION_HANDOFF.md](15_BH03_IMPLEMENTATION_HANDOFF.md) định nghĩa create/update club, member/contact/role và bank theo scope. create_club không yêu cầu bank/phone; ClubOwner lấy từ actor. Guest member mới user_id NULL; user_id online chỉ qua acceptance đã xác minh, chưa có thì từ chối thay vì tự gán. set_club_member_role chỉ host/treasurer/member, không thay owner. update contact không nhận role/user_id. Bank mutations khóa scope, giữ account inactive/history và session snapshot. Helper nội bộ không được client gọi thẳng. Read DTO trả contact/bank/quỹ theo ma trận, không lấy RLS-filtered zero làm số dư hợp lệ cho người không có quyền.
+[15_BH03_IMPLEMENTATION_HANDOFF.md](archive/15_BH03_IMPLEMENTATION_HANDOFF.md) định nghĩa create/update club, member/contact/role và bank theo scope. create_club không yêu cầu bank/phone; ClubOwner lấy từ actor. Guest member mới user_id NULL; user_id online chỉ qua acceptance đã xác minh, chưa có thì từ chối thay vì tự gán. set_club_member_role chỉ host/treasurer/member, không thay owner. update contact không nhận role/user_id. Bank mutations khóa scope, giữ account inactive/history và session snapshot. Helper nội bộ không được client gọi thẳng. Read DTO trả contact/bank/quỹ theo ma trận, không lấy RLS-filtered zero làm số dư hợp lệ cho người không có quyền.
 
 ## 10. BH-03 sau sửa C1–C5
 
-Forward migration bắt buộc request_id cho mọi BH-03 mutation; idempotency check khóa theo actor/operation/request trước side effect và hash canonical toàn bộ payload có scope. Same key khác payload phải conflict, không dùng hash nối chuỗi thiếu field. UI provider giữ key qua retry cùng ý định, không chỉ disable nút; caller bên ngoài phải gửi key. add_club_member chưa có acceptance API thì từ chối user_id không NULL. Auth identity thay đổi xóa private club state và loại response phiên cũ. Chi tiết triển khai/giới hạn ở [17_BH03_REMEDIATION.md](17_BH03_REMEDIATION.md).
+Forward migration bắt buộc request_id cho mọi BH-03 mutation; idempotency check khóa theo actor/operation/request trước side effect và hash canonical toàn bộ payload có scope. Same key khác payload phải conflict, không dùng hash nối chuỗi thiếu field. UI provider giữ key qua retry cùng ý định, không chỉ disable nút; caller bên ngoài phải gửi key. add_club_member chưa có acceptance API thì từ chối user_id không NULL. Auth identity thay đổi xóa private club state và loại response phiên cũ. Chi tiết triển khai/giới hạn ở [17_BH03_REMEDIATION.md](archive/17_BH03_REMEDIATION.md).
 
 ## 11. BH-04 buổi chơi (đã triển khai — migration `20261015163000_bh04_sessions.sql`)
 
@@ -143,7 +143,7 @@ RPC đọc (projection whitelist, không lộ contact/bank/snapshot):
 - `list_public_sessions(p_area?, p_from?, p_to?, p_fee_mode?, p_only_available?, p_limit, p_offset)` — `anon, authenticated`; đọc `public_session_summary` (chỉ public + published/in_progress), lọc khu vực/khoảng ngày/còn chỗ/fee_mode (PD-02).
 - `list_session_players(p_session_id, p_limit, p_offset)` — chỉ management (finance **không** đọc, F7); phân trang; trả SĐT cho management.
 
-Helper `validate_session_config(...)` dùng chung và bị `REVOKE` khỏi mọi role client. Thời gian lưu UTC (`timestamptz`); UI đổi sang `Asia/Ho_Chi_Minh` (+07) qua `lib/core/time_utils.dart`. Link tài nguyên nội bộ `/sessions/:id` kiểm hợp lệ bằng `lib/core/app_routes.dart` (allowlist scheme/host/path/query, UUID bắt buộc); chi tiết và giới hạn ở [20_BH04_HANDOFF.md](20_BH04_HANDOFF.md).
+Helper `validate_session_config(...)` dùng chung và bị `REVOKE` khỏi mọi role client. Thời gian lưu UTC (`timestamptz`); UI đổi sang `Asia/Ho_Chi_Minh` (+07) qua `lib/core/time_utils.dart`. Link tài nguyên nội bộ `/sessions/:id` kiểm hợp lệ bằng `lib/core/app_routes.dart` (allowlist scheme/host/path/query, UUID bắt buộc); chi tiết và giới hạn ở [20_BH04_HANDOFF.md](archive/20_BH04_HANDOFF.md).
 
 ### BH-04 sau review R1–R4
 
@@ -171,7 +171,7 @@ Có 10 RPC BH-05: 9 mutation và 1 đọc, ngoài RPC `list_session_players` đ�
 | get_my_waitlist_invitation | Object lời mời như invite hoặc SQL NULL nếu không có lời mời pending chưa hết hạn của chính actor |
 | start_session | Projection `get_session_public_detail(p_session_id)` (§11), gồm id/lifecycle/version/can_manage/my_registration; không phải R |
 
-Các mutation bên dưới bắt buộc `p_request_id UUID` khác NULL dù mặc định SQL là NULL; thiếu trả `INVALID_INPUT` (22023). Các tham số có `?` là nullable/default NULL; add có mặc định `p_fee_exempt=FALSE`, `p_allow_waitlist=FALSE`. Tên/thứ tự/kiểu SQL, ACL và mã lỗi của cả 10 RPC đã được đối chiếu trong [báo cáo C1](reviews/bh05/doc_audit_after_bh05.md); báo cáo là snapshot trước cập nhật, kết quả áp dụng nằm ở [23_DOC_AUDIT_FOLLOWUP.md](23_DOC_AUDIT_FOLLOWUP.md).
+Các mutation bên dưới bắt buộc `p_request_id UUID` khác NULL dù mặc định SQL là NULL; thiếu trả `INVALID_INPUT` (22023). Các tham số có `?` là nullable/default NULL; add có mặc định `p_fee_exempt=FALSE`, `p_allow_waitlist=FALSE`. Tên/thứ tự/kiểu SQL, ACL và mã lỗi của cả 10 RPC đã được đối chiếu trong [báo cáo C1](reviews/bh05/doc_audit_after_bh05.md); báo cáo là snapshot trước cập nhật, kết quả áp dụng nằm ở [23_DOC_AUDIT_FOLLOWUP.md](archive/23_DOC_AUDIT_FOLLOWUP.md).
 
 RPC mutation:
 
@@ -194,13 +194,13 @@ RPC đọc:
 - `get_my_waitlist_invitation(p_session_id)` — `authenticated`; trả lời mời `pending` của chính người dùng (không lộ token/SĐT).
 - `list_session_players(...)` được `CREATE OR REPLACE` thêm `pending_invitation_id`, `pending_invitation_expires_at`; giữ nguyên grant cũ (chỉ management).
 
-Helper nội bộ `registration_result(...)` và `bump_billing_input_version(...)` bị `REVOKE` khỏi mọi role client. `accept_waitlist_invitation` cho khách cần đồng ý không rỗng; mọi chuyển trạng thái đều kiểm lại lifecycle/deadline/quyền/state ở DB. Bằng chứng/giới hạn: [22_BH05_HANDOFF.md](22_BH05_HANDOFF.md).
+Helper nội bộ `registration_result(...)` và `bump_billing_input_version(...)` bị `REVOKE` khỏi mọi role client. `accept_waitlist_invitation` cho khách cần đồng ý không rỗng; mọi chuyển trạng thái đều kiểm lại lifecycle/deadline/quyền/state ở DB. Bằng chứng/giới hạn: [22_BH05_HANDOFF.md](archive/22_BH05_HANDOFF.md).
 
 <a id="13-bh-06a-tài-chính-phía-db-đã-triển-khai-ở-local--chờ-review"></a>
 
 ## 13. BH-06 tài chính phía DB — contract đã Đạt tích hợp local
 
-Trạng thái 20/10/2026: **Đạt tích hợp local BH-06 tại 318bc52**, A/B/C đã có và merge main `e7f7627`. [Review](reviews/bh06/review_318bc52.md); [bàn giao](24_BH06_IMPLEMENTATION_HANDOFF.md). BH-07 chưa triển khai, không cho phép deploy production.
+Contract BH-06 (đã merge main; trạng thái: [STATUS.md](STATUS.md)). [Review](reviews/bh06/review_318bc52.md); [bàn giao](archive/24_BH06_IMPLEMENTATION_HANDOFF.md). Không cho phép deploy production.
 
 `billing_state` **không phải cột**: suy diễn từ `charge_revisions.status='active'` so `source_version` với `sessions.billing_input_version` (`not_finalized` khi chưa có revision active, `stale` khi lệch, `current` khi khớp). Mọi nguồn đổi input tính phí đều tăng `billing_input_version` trong transaction: chi phí (post/reverse tại §13 này), roster confirmed và điểm danh (đã tăng ở BH-05). `update_session` chỉ chạy ở `draft/published` (trước khi có revision) nên không làm revision đã chốt trở nên stale.
 

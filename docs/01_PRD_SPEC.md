@@ -1,8 +1,20 @@
 # PRD — Badminton Hub
 
-> **Hiện hành 20/10/2026:** Đây là yêu cầu đích; phí/QR/thu tiền BH-06 đã có ở local, pilot/end-to-end thuộc BH-07. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> Trạng thái triển khai: xem [STATUS.md](STATUS.md). File này là đặc tả, không phải báo cáo tiến độ.
 
 Phiên bản 1.1 · 14/10/2026. Đây là yêu cầu đích, không phải báo cáo hoàn thành.
+
+## 0. Tầm nhìn sản phẩm (chủ dự án duyệt 30/11/2026)
+
+| Mảng | Nội dung | Ưu tiên |
+|---|---|---|
+| 1. Quản lý CLB | Thành viên, buổi chơi, đăng ký cố định/vãng lai; thu tiền theo buổi hoặc theo tháng; thu chi trong CLB | Đang làm; pilot trước |
+| 2. Thành tích trận | Xếp cặp đơn/đôi, tỷ số, thống kê, bảng thành tích trong CLB; kèo giao lưu **bằng hiện vật** | Sau pilot mảng 1 |
+| 3. Danh sách CLB / tuyển vãng lai | CLB và nhóm tuyển vãng lai theo các sân ở Nha Trang | Khi đã có CLB thật trên app |
+| 4. Shop và ưu đãi | Danh bạ shop cầu lông, ưu đãi | Khi có lượng người dùng đều |
+| 5. Affiliate | Liên kết affiliate tạo thu nhập | Sau mảng 4 |
+
+Các mục bên dưới mô tả MVP của mảng 1 (v1.1) trừ khi ghi khác. Ticket tương ứng ở [09](09_IMPLEMENTATION_PLAN.md).
 
 ## 1. Định vị và mục tiêu
 
@@ -57,7 +69,7 @@ Chỉ confirmed chiếm slot. Pending/waitlisted không giữ chỗ. Số chỗ 
 - Split_actual: tổng chi phí đã duyệt chia cho người present và không được miễn phí. Không có người chịu phí thì báo lỗi cần xử lý, không chia cho 1.
 - Tiền là số nguyên VNĐ. Đề xuất phân dư: q = total // n, r = total % n; r người đầu theo thứ tự ID đăng ký tăng dần trả q+1, người còn lại q. Hiển thị minh bạch phần chênh 1đ.
 - Phải thu được version hóa; không sửa âm thầm khi đã có thanh toán. Re-finalize cần lý do và tổng phải thu mới của mỗi người không thấp hơn tiền đã xác nhận; hoàn tiền vượt mức là giai đoạn sau, MVP báo cần xử lý trước.
-- QR chỉ hỗ trợ chuyển khoản. Người chơi bấm đã chuyển là chờ xác nhận; host/thủ quỹ mới xác nhận đã thu. Không tạo khoản thu khi chỉ mở QR.
+- QR chỉ hỗ trợ chuyển khoản: hiển thị mã QR kèm số tiền và mã tham chiếu để người chơi quét. **Host/thủ quỹ tự kiểm tra tài khoản ngân hàng rồi cập nhật trạng thái đã thu**; app không liên kết hay đọc dữ liệu ngân hàng (quyết định 30/11/2026). Người chơi có thể bấm "đã chuyển" để báo host, trạng thái đó chỉ là chờ xác nhận. Không tạo khoản thu khi chỉ mở QR. Host ghi trực tiếp chuyển khoản đã thấy trong sao kê: BH-10.
 - Chi phí và khoản thu của buổi CLB tự liên kết sổ quỹ một lần khi được ghi nhận; không thêm giao dịch quỹ trùng bằng tay. Buổi độc lập có thu/chi riêng và không vào quỹ CLB.
 
 ## 6. Trải nghiệm và yêu cầu phi chức năng
@@ -72,7 +84,11 @@ Chỉ confirmed chiếm slot. Pending/waitlisted không giữ chỗ. Số chỗ 
 
 ## 7. Sau MVP
 
-BH-08 bổ sung gợi ý xoay tua từ người có mặt và lưu trạng thái trận; BH-09 bổ sung kèo giao lưu tự nguyện (nước/cầu) gắn với trận. Không gộp giao lưu với khoản phí/quỹ; không giữ tiền cược hoặc tự thu tiền theo thắng thua. Elo, giải đấu, lớp học, chat, ví, phí thành viên tháng, đặt sân trực tuyến và feed cộng đồng chưa thuộc MVP.
+- **Mảng 1 bổ sung:** thành viên cố định và phí theo tháng (BH-11) cần phỏng vấn host trước khi đặc tả (xem §9).
+- **Mảng 2:** BH-08 xếp cặp đơn/đôi từ người có mặt, tỷ số và trạng thái trận; BH-09 kèo giao lưu; BH-12 thống kê/bảng thành tích CLB.
+- **Giới hạn kèo (quyết định 30/11/2026, ADR-10):** kèo theo trận **chỉ là kèo giao lưu bằng hiện vật** (nước, cầu…), tự nguyện, gắn participant ID. App không ghi nhận, tính hay thu **tiền** theo kết quả thắng thua, không giữ tiền cược, không trộn với phí/quỹ CLB. Lý do: đánh bạc ăn tiền vi phạm pháp luật Việt Nam và chính sách cửa hàng ứng dụng.
+- **Mảng 3–5:** danh sách CLB/tuyển vãng lai theo sân (BH-13), shop và ưu đãi (BH-14), affiliate (BH-15). Quảng cáo/affiliate phải ghi rõ là quảng cáo, tách khỏi luồng vận hành và thu tiền CLB, không chia sẻ dữ liệu cá nhân cho bên thứ ba; trong pilot vẫn chưa đưa quảng cáo vào luồng vận hành.
+- Chưa thuộc lộ trình: Elo chính thức, giải đấu, lớp học, chat, ví, đặt sân trực tuyến, feed cộng đồng, push.
 
 ## 8. Pilot và đo lường
 

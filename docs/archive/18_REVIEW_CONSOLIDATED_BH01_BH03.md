@@ -1,12 +1,12 @@
 # Rà soát tổng hợp BH-01 → BH-03
 
-> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](../reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](../25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
 
 Ngày 15/10/2026. Tài liệu tổng hợp rà soát ba ticket BH-01 (Auth & cấu hình), BH-02 (Schema nền, migration và quyền) và BH-03 (CLB / thành viên / tài khoản nhận tiền) dưới ba góc nhìn: **Code Reviewer**, **Backend Architect** và **Software Architect**.
 
 Đây là tài liệu rà soát, **không phải** tài liệu nghiệm thu. Kết luận "Done" trong `09_IMPLEMENTATION_PLAN.md` giữ nguyên làm lịch sử; tài liệu này bổ sung phát hiện mới và chỉ rõ phần chưa kiểm chứng.
 
-- **Baseline rà soát (BH-03)**: `88dd247` — trạng thái trước khi khắc phục; xem thêm [review_88dd247](reviews/bh03/review_88dd247.md).
+- **Baseline rà soát (BH-03)**: `88dd247` — trạng thái trước khi khắc phục; xem thêm [review_88dd247](../reviews/bh03/review_88dd247.md).
 - **HEAD khi tổng hợp**: `a433349` (feat/fix: harden BH-03 consent, retries and auth-scoped state) — đã khắc phục một phần BH-03 theo [17_BH03_REMEDIATION.md](17_BH03_REMEDIATION.md). BH-01/BH-02 **không** thay đổi trong commit này.
 - **Bằng chứng tôi tự chạy tại HEAD `a433349`** (ghi file timestamp mới, giữ baseline cũ):
   - `flutter analyze` → **No issues found**; `flutter test` → **61/61 passed**.
@@ -54,7 +54,7 @@ Bên cạnh đó, một số lỗi hợp đồng vẫn còn ở HEAD: phân tran
 | **B2-C** | BH-02 | 🟡 P2 | `get_session_public_detail` không kiểm `lifecycle` (draft vẫn đọc được theo ID) | **Còn mở tại baseline a433349** |
 | **B2-D** | BH-02 | 💭 P3 | Chưa xác định migration đã apply ở môi trường nào; chưa có forward migration | **Còn mở tại baseline a433349** |
 
-Mức: 🔴 chặn nghiệm thu/không nên phát hành · 🟡 nên sửa · 💭 tùy chọn. X1/X2 được điều chỉnh thành P1 chặn phát hành; không chặn triển khai BH-04. C1–C5 là mã lỗi trong [review_88dd247](reviews/bh03/review_88dd247.md), đã khắc phục theo [17_BH03_REMEDIATION.md](17_BH03_REMEDIATION.md).
+Mức: 🔴 chặn nghiệm thu/không nên phát hành · 🟡 nên sửa · 💭 tùy chọn. X1/X2 được điều chỉnh thành P1 chặn phát hành; không chặn triển khai BH-04. C1–C5 là mã lỗi trong [review_88dd247](../reviews/bh03/review_88dd247.md), đã khắc phục theo [17_BH03_REMEDIATION.md](17_BH03_REMEDIATION.md).
 
 ---
 

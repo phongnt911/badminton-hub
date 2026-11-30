@@ -1,7 +1,7 @@
 # Rà soát đặc tả, thiết kế và khung dự án — đề xuất 30/11/2026
 
 Người rà soát: AI triển khai (Claude), phiên `claude/keen-hopper-cjcj6c`. Phạm vi: docs/01, 02, 03, 08, 10, 11, 09 (phần đầu), AGENTS/README, đối chiếu với `supabase/migrations/` và `lib/` trên main `62d2c67`.
-**Trạng thái: đề xuất, chưa áp dụng vào đặc tả.** Mục A ghi quyết định chủ dự án đã nêu trong phiên; mục B–D cần chủ dự án duyệt từng mục trước khi sửa tài liệu chuẩn.
+**Cập nhật 30/11/2026:** chủ dự án duyệt làm gọn tài liệu và quy trình. Đã áp dụng: A1–A3, B2, B3, B6, C1–C8 (C5: script dùng chung `scripts/dev/`, runner cũ giữ nguyên chỗ). Còn mở: B1 (BH-10), B4 (cursor cho list cũ), B7, B8, B9 và câu hỏi D1/D2.
 
 ## A. Quyết định chủ dự án đã nêu trong phiên (chờ ghi vào tài liệu chuẩn)
 

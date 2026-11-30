@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Shim cho BH_DB_MODE=local: runner DB gọi `docker exec [-i] <container> psql ...`;
+# chuyển thành psql tới PostgreSQL theo PGHOST/PGPORT. Chỉ hỗ trợ đúng mẫu đó.
+if [ "$1" = info ]; then exit 1; fi
+[ "$1" = exec ] || { echo "shim docker: chỉ hỗ trợ 'exec'" >&2; exit 2; }
+shift
+[ "$1" = -i ] && shift
+shift  # tên container
+case "$1" in
+  psql) shift; exec psql "$@" ;;
+  pg_isready) shift; exec pg_isready "$@" ;;
+  *) echo "shim docker: không hỗ trợ lệnh '$1'" >&2; exit 2 ;;
+esac

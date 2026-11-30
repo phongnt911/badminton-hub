@@ -1,6 +1,6 @@
 # Quyết định kiến trúc (ADR)
 
-> **Hiện hành 20/10/2026:** Accepted là quyết định thiết kế, không phải mọi ADR đã được thực thi hoặc kiểm production. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> Trạng thái triển khai: xem [STATUS.md](STATUS.md). File này là đặc tả, không phải báo cáo tiến độ.
 
 v1.1 · 14/10/2026. Status Accepted for MVP nghĩa là quyết định thiết kế được chọn để triển khai; không có nghĩa code, migration hay môi trường đã hoàn thành. ADR-01..06 giữ ID của bản kiến trúc trước; 07..09 bổ sung sau review.
 
@@ -60,7 +60,7 @@ Context: chưa có nhu cầu offline sync/bank webhook được xác minh, độ
 
 Options: A online mutations, lỗi/retry rõ, host xác nhận cash/transfer; B offline queue + reconciliation + webhook ngân hàng.
 
-Decision: A. Timeout retry cùng request_id, QR không xác nhận thu; mất mạng không báo ghi thành công.
+Decision: A. Timeout retry cùng request_id, QR không xác nhận thu; mất mạng không báo ghi thành công. **Cập nhật 30/11/2026 (chủ dự án):** không liên kết/webhook ngân hàng là hướng sản phẩm, không chỉ cho MVP; host tự đối chiếu sao kê và cập nhật trạng thái. Chỉ xem lại khi chủ dự án đưa yêu cầu mới.
 
 Consequences: host cần mạng và xác nhận tay; tránh thêm hạ tầng tích hợp chưa cần. Xem lại khi pilot cho thấy mất mạng/khối lượng xác nhận là nút thắt.
 
@@ -111,3 +111,15 @@ Options: A invitation có issuer/expiry/status và accept transaction; B tự pr
 Decision: A. Host mời, đúng player accept, kiểm tra capacity lại. Guest chưa account được host ghi consent và accept thay có audit.
 
 Consequences: nhiều bước hơn nhưng có đồng ý rõ; lời mời không cam kết giữ chỗ và có thể full lúc accept. Opt-in auto promotion hoặc reservation có hạn chỉ thêm khi được yêu cầu, không âm thầm đổi hành vi.
+
+## ADR-10: Kèo theo trận chỉ bằng hiện vật
+
+Status: Accepted (chủ dự án 30/11/2026).
+
+Context: mảng 2 có "cá cược theo trận". Đánh bạc ăn tiền vi phạm pháp luật Việt Nam; app ghi nhận/tính/thu tiền theo kết quả có thể bị coi là tạo điều kiện đánh bạc và bị gỡ khỏi cửa hàng ứng dụng.
+
+Options: A kèo giao lưu bằng hiện vật, tự nguyện, không tiền; B kèo tiền có ghi nhận/thanh toán trong app.
+
+Decision: A. Bảng kèo lưu vật phẩm/số lượng/participant ID gắn trận, kết quả versioned; không có trường số tiền, không liên kết payment/ledger/phí.
+
+Consequences: không có nguồn thu từ cược; giảm rủi ro pháp lý. Chỉ xem lại sau khi có tư vấn pháp lý bằng văn bản.

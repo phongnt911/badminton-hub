@@ -1,10 +1,10 @@
-# Quy tắc cho Antigravity và các AI tham gia dự án
+# Quy tắc kỹ thuật cho AI tham gia dự án
 
-> **Hiện hành 20/10/2026:** Áp dụng nhiệm vụ hiện hành, không chạy lại AG-00/BH-01 hoặc ticket cũ vì đọc snapshot lịch sử. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> Trạng thái triển khai: xem [STATUS.md](STATUS.md). File này là đặc tả, không phải báo cáo tiến độ.
 
 ## 1. Nguồn yêu cầu
 
-Bắt đầu tại `docs/00_START_HERE.md`, đọc PRD, kiến trúc, database, domain contracts, backlog và screen flows. Các file 01/02/03/08/09/10 là đặc tả đích chuẩn. 07 là rà soát lịch sử. SQL 05/06 là legacy, không chạy để dựng schema mới. Nếu yêu cầu mới của chủ dự án khác tài liệu, ưu tiên yêu cầu mới và cập nhật các tài liệu liên quan.
+Bắt đầu tại `docs/STATUS.md` và `docs/00_START_HERE.md`, đọc PRD, kiến trúc, database, domain contracts, backlog và screen flows. Các file 01/02/03/08/09/10/11 là đặc tả đích chuẩn. Mọi thứ trong `docs/archive/` là lịch sử; SQL 05/06 trong đó là legacy, không chạy để dựng schema mới. Nếu yêu cầu mới của chủ dự án khác tài liệu, ưu tiên yêu cầu mới và cập nhật các tài liệu liên quan.
 
 Phân biệt rõ đã có code, đã kiểm thử và yêu cầu tương lai. Không ghi hoàn thành 100% từ việc có giao diện. Người phát triển cần giải thích tiếng Việt dễ hiểu, file/command cụ thể và kết quả kiểm tra có bằng chứng.
 
@@ -28,14 +28,14 @@ Kết thúc ticket: liệt kê thay đổi, tiêu chí nghiệm thu đạt/chưa
 
 ## 4. Đồng bộ
 
-Commit thay đổi liên quan, không gộp sửa ngoài phạm vi. Trước push kiểm tra remote và tránh ghi đè thay đổi người khác. Khi làm trên nhánh khác main, nói rõ nhánh để chủ dự án mở đúng trong Antigravity. Chỉ merge/deploy khi nằm trong yêu cầu được giao.
+Commit thay đổi liên quan, không gộp sửa ngoài phạm vi. Trước push kiểm tra remote và tránh ghi đè thay đổi người khác. Khi làm trên nhánh khác main, nói rõ nhánh để chủ dự án mở đúng trong IDE. Chỉ merge/deploy khi nằm trong yêu cầu được giao.
 
-## 5. Điều kiện v1.1 cho Antigravity
+## 5. Điều kiện v1.1
 
-Đọc ADR và prompt pack 11/12. Không chữa bộ đếm bằng public UPDATE policy; không chạy truy vấn bằng postgres rồi kết luận role app đúng. So sánh schema live với migrations, không giả định clubs/quỹ đã có. billing_state stale phải được bảo vệ bằng RPC, không chỉ UI. Không tạo lớp domain/use-case/adapter cho CRUD nếu chưa có trách nhiệm thực.
+Đọc ADR trong 11. Không chữa bộ đếm bằng public UPDATE policy; không chạy truy vấn bằng postgres rồi kết luận role app đúng. So sánh schema live với migrations, không giả định clubs/quỹ đã có. billing_state stale phải được bảo vệ bằng RPC, không chỉ UI. Không tạo lớp domain/use-case/adapter cho CRUD nếu chưa có trách nhiệm thực.
 
-Prompt pack giao việc từng phạm vi; thiếu local/staging thì tiếp tục chuẩn bị code/test và báo phần chưa chạy, không tự dùng production để test. Khi task là tài liệu, không áp dụng migration. Trạng thái review gồm "đã đặc tả cách sửa" và "đã triển khai/kiểm thử", không gộp làm done.
+Thiếu local/staging thì tiếp tục chuẩn bị code/test và báo phần chưa chạy, không tự dùng production để test. Khi task là tài liệu, không áp dụng migration. Trạng thái review gồm "đã đặc tả cách sửa" và "đã triển khai/kiểm thử", không gộp làm done.
 
 ## 6. Ghi nhận xác nhận của chủ dự án
 
-Khi chủ dự án xác nhận đề xuất, ghi lại mục được duyệt, phạm vi và trạng thái áp dụng trong tài liệu liên quan ngay trong cùng thay đổi; đồng bộ entrypoint, backlog và handoff để phiên sau tiếp tục đúng ticket. Giữ review/JSON/log theo thời điểm đã kiểm chứng; dùng bản ghi theo dõi mới để kết nối quyết định hiện hành với snapshot cũ. Chỉ đánh dấu đã áp dụng khi thay đổi cụ thể có trong diff; không dùng sự đồng ý làm bằng chứng test đã chạy hoặc production đã triển khai.
+Khi chủ dự án xác nhận đề xuất, ghi vào bảng quyết định trong `docs/STATUS.md` và sửa đặc tả liên quan (PRD → schema → contract → màn hình/backlog) trong cùng commit. Chỉ đánh dấu đã áp dụng khi thay đổi có trong diff; sự đồng ý không phải bằng chứng test đã chạy hoặc production đã triển khai. Giữ review/bằng chứng cũ theo tested SHA, không sửa báo cáo review đã công bố.

@@ -1,74 +1,37 @@
-# Badminton Hub — điểm bắt đầu cho Antigravity
+# Badminton Hub — bản đồ tài liệu
 
-Phiên bản đặc tả: 1.1 · trạng thái 20/10/2026: BH-01..06 đã triển khai ở local; BH-06 Đạt tích hợp tại `318bc52`, đã merge main `e7f7627`. Điểm tiếp tục BH-07A; chưa apply staging/production.
-
-## Trạng thái hiện tại (cập nhật 20/10/2026)
-
-Chủ dự án đã duyệt audit B1–B9/C1/C2 và giao merge BH-06, đồng bộ tiến độ, chuẩn bị BH-07. [Lịch sử xác nhận](23_DOC_AUDIT_FOLLOWUP.md); điểm tiếp tục hiện hành ở docs/25.
-
-- BH-01 đến BH-05 đã triển khai ở mức local/staging theo [09_IMPLEMENTATION_PLAN.md](09_IMPLEMENTATION_PLAN.md) và [22_BH05_HANDOFF.md](22_BH05_HANDOFF.md). **BH-05 đạt review tích hợp A+B+C** tại `d769531` theo [review_d769531.md](reviews/bh05/review_d769531.md): không có phát hiện P0/P1/P2 trong phạm vi kiểm chứng.
-- **Hồi quy trên `main` tại `3a34883` đạt**, do reviewer tự chạy trên checkout sạch ([review_main_3a34883.md](reviews/bh05/review_main_3a34883.md)): `flutter analyze` sạch, 137/137 Flutter test, 251/251 DB test (BH-02 33+14, BH-03 48+22, BH-04 44, BH-05 90) trên PostgreSQL cô lập + Auth stub.
-- Chưa kiểm chứng (NOT RUN): PostgREST HTTP/JWT thật với Supabase Auth, thiết bị/browser e2e, apply staging/production, backup/restore, kiểm thử đồng thời qua HTTP thật. Các kết quả trên **không** cho phép deploy production.
-- **BH-06 đã merge main tại `e7f7627`**, chứa review `b3bcfbb` (tested `318bc52`); [xác minh merge](reviews/bh06/main_merge_e7f7627.md). Baseline review: analyze sạch, 190 Flutter +335 DB +7 tích hợp +3 nâng cấp +2 probe PASS. docs/ai có trên main từ `eaeb209`.
-- **30/11/2026: BH-07A Chờ review** tại `908e184` ([bàn giao](reviews/bh07/bh07a_handoff.md)); bổ sung RPC lịch sử/tổng kết, 25/25 BH-07 + hồi quy xanh ở local. Chờ Codex review trước BH-07B. [Đề xuất rà soát đặc tả/khung](proposals/2026-11-30_spec_review.md) chờ chủ dự án duyệt.
-- **(Trước 30/11) Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md)** trên nhánh mới từ main mới nhất. Đầu bài đã chuẩn bị, chưa triển khai; làm A → review → B → review → C → review → D/pilot, không làm hết trong một lượt.
-- Lịch sử các đợt cập nhật trước nằm ở [STATUS_HISTORY.md](STATUS_HISTORY.md); đó là nhật ký, không phải chỉ dẫn hiện hành.
+Trạng thái, ticket hiện tại và quyết định của chủ dự án: **[STATUS.md](STATUS.md)**. Quy trình làm việc: [AGENTS.md](../AGENTS.md).
 
 ## Mục tiêu
 
-Xây công cụ cho host quản lý CLB và buổi cầu lông tại Nha Trang. Người chơi tham gia qua link host chia sẻ. Hoàn thiện một buổi chơi từ đăng ký đến thu tiền trước khi mở rộng khám phá cộng đồng.
+Ứng dụng cho cộng đồng cầu lông Nha Trang, theo 5 mảng ưu tiên: (1) quản lý CLB, (2) thành tích trận trong CLB, (3) danh sách CLB/tuyển vãng lai theo sân, (4) shop và ưu đãi, (5) affiliate. Hoàn thiện mảng 1 và pilot với host thật trước khi mở rộng. Chi tiết tại [PRD](01_PRD_SPEC.md).
 
-## Thứ tự đọc
+## Đặc tả chuẩn (đọc theo thứ tự)
 
-1. [Quy tắc làm việc](04_LLM_RULES.md).
-2. [Yêu cầu sản phẩm](01_PRD_SPEC.md).
-3. [Kiến trúc](02_ARCHITECTURE.md).
-4. [Cơ sở dữ liệu và phân quyền](03_DATABASE.md).
-5. [Hợp đồng thao tác nghiệp vụ](08_DOMAIN_CONTRACTS.md).
-6. [Backlog và nghiệm thu](09_IMPLEMENTATION_PLAN.md).
-7. [Luồng màn hình](10_SCREEN_FLOWS.md).
-8. [Quyết định ADR](11_ARCHITECTURE_DECISIONS.md).
-9. [Prompt và cổng nghiệm thu cho Antigravity](12_ANTIGRAVITY_PROMPTS.md).
-10. [Đầu bài hiện hành BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md); [bàn giao BH-06](24_BH06_IMPLEMENTATION_HANDOFF.md) và [lịch sử BH-05](22_BH05_HANDOFF.md).
+| # | Tài liệu | Nội dung |
+|---|---|---|
+| 1 | [04 Quy tắc kỹ thuật](04_LLM_RULES.md) | Ràng buộc bắt buộc khi viết code/test |
+| 2 | [01 PRD](01_PRD_SPEC.md) | Tầm nhìn, yêu cầu, vòng đời, quy tắc phí |
+| 3 | [02 Kiến trúc](02_ARCHITECTURE.md) | Stack, module, cấu trúc thư mục, luồng dữ liệu |
+| 4 | [03 Cơ sở dữ liệu](03_DATABASE.md) | Bảng, quyền, ma trận phân quyền |
+| 5 | [08 Hợp đồng nghiệp vụ](08_DOMAIN_CONTRACTS.md) | RPC, mã lỗi, idempotency theo ticket |
+| 6 | [09 Lộ trình và backlog](09_IMPLEMENTATION_PLAN.md) | Ticket, nghiệm thu, cổng trước pilot |
+| 7 | [10 Luồng màn hình](10_SCREEN_FLOWS.md) | Màn hình, trạng thái UI |
+| 8 | [11 ADR](11_ARCHITECTURE_DECISIONS.md) | Quyết định kiến trúc và lý do |
 
-[07_HOST_FIRST_REVIEW.md](07_HOST_FIRST_REVIEW.md) là bằng chứng rà soát và tham khảo Vmito, không thay thế các đặc tả trên. `05_DB_V2_UPDATE.sql` và `06_SEED_VENUES.sql` là tài liệu SQL cũ; không chạy làm schema mới. Các migration trong `supabase/migrations/` mới chỉ được kiểm thử trên PostgreSQL cô lập, chưa apply production.
+Tham khảo: [14 Bài học Vmito/Vụt](14_PRODUCT_LEARNINGS_VMITO_VUT.md), [research/](research/). Đầu bài ticket đang làm: [25 BH-07](25_BH07_IMPLEMENTATION_HANDOFF.md). Vai trò AI: [ai/](ai/). Review và bằng chứng: [reviews/](reviews/). Đề xuất chờ duyệt: [proposals/](proposals/).
 
-## Hiện trạng và đích
+**Lưu trữ:** [archive/](archive/README.md) chứa handoff, nhật ký và SQL legacy trước 30/11/2026. Chỉ đọc để tra lịch sử; không thực hiện lại prompt cũ, không chạy SQL trong đó.
 
-Cột "Hiện trạng" dưới đây dựa trên báo cáo trong docs/09, docs/22, review_d769531, review_main_3a34883 và bàn giao tích hợp BH-06; dòng nào chưa đối chiếu với code thì ghi rõ.
-
-| Hiện trạng | Đích triển khai |
-|---|---|
-| Flutter + Supabase + Provider; lớp demo `SupabaseService` đã bị thay bằng model/repository/provider typed từ BH-04 | Giữ stack, triển khai dần |
-| Đã có đăng nhập (BH-01), schema v1.1 + RLS (BH-02) và phân quyền CLB (BH-03) ở mức local/staging; chưa kiểm HTTP/JWT thật | Auth và RLS kiểm chứng trên Supabase thật trước pilot |
-| CLB, buổi, đăng ký đã liên kết qua schema v1.1 và RPC (BH-03 đến BH-05) ở mức local/staging | Schema tại 03_DATABASE |
-| Mutation đăng ký/duyệt/huỷ/điểm danh đi qua RPC nguyên tử, client không ghi bộ đếm theo thiết kế BH-05. Chốt phí/chi phí/thanh toán/sổ quỹ đã có ở mức local/staging (BH-06); Đạt review tích hợp local tại `318bc52` sau vòng sửa 1; chưa kiểm HTTP/JWT thật | DB xử lý nguyên tử, client chỉ gửi ý định |
-| QR/hướng dẫn chuyển khoản dựng từ `receiver_snapshot` + outstanding + reference (BH-06C); đã vá lỗi snapshot không được chốt và backfill cho buổi có sẵn khi nâng cấp. UI/DB đã test; ảnh QR qua mạng thật, ngân hàng thật và webhook chưa kiểm | QR thật, dữ liệu gắn ID buổi/người |
-| Reviewer tự chạy 190 Flutter +335 DB +7 tích hợp +3 nâng cấp +2 probe tại `318bc52`, PostgreSQL cô lập; chưa HTTP/JWT/thiết bị thật | Kiểm thử quyền, cạnh tranh slot, tiền và luồng thực |
-
-Không được diễn giải tài liệu đích là chức năng đã tồn tại; đối chiếu bảng trên và nhật ký ở docs/09. Đợt cập nhật tài liệu không thay đổi code hoặc DB remote.
-
-## Quyết định mặc định cho MVP
+## Quyết định mặc định cho MVP (mảng 1)
 
 - Miễn phí trong pilot; Nha Trang là thị trường đầu tiên.
-- Host đăng nhập bằng email/mật khẩu; xác nhận email và khôi phục mật khẩu. Google login/OTP điện thoại để sau.
-- Người xem không cần đăng nhập; người chơi tự đăng ký cần tài khoản. Host có thể thêm khách chưa có tài khoản đã đăng ký qua Zalo. Đăng ký khách tự phục vụ bằng token là giai đoạn sau.
-- CLB có owner/host/treasurer/member. Host buổi độc lập được phép tạo buổi không thuộc CLB.
-- Vãng lai mặc định cần host duyệt; host có thể chọn tự xác nhận nếu còn slot. Danh sách chờ được mời lại, không tự ép xác nhận.
-- Phí cố định hoặc chia chi phí thực tế; quỹ và thanh toán được xác nhận thủ công. Không có webhook ngân hàng ở MVP.
-- Không tự đóng buổi chỉ vì hết giờ; host chốt kết thúc.
-- Các mặc định này là lựa chọn thiết kế để bắt đầu, có thể được chủ dự án điều chỉnh trong yêu cầu chức năng sau.
+- Host đăng nhập bằng email/mật khẩu; Google/OTP để sau. Người xem không cần đăng nhập; người chơi tự đăng ký cần tài khoản; host thêm được khách chưa có tài khoản.
+- CLB có owner/host/treasurer/member. Host độc lập được tạo buổi không thuộc CLB.
+- Vãng lai mặc định cần host duyệt; danh sách chờ được mời lại, không tự xác nhận.
+- Phí cố định hoặc chia chi phí thực tế. **Thu tiền bằng QR + số tiền; host tự đối chiếu ngân hàng và cập nhật trạng thái; không liên kết ngân hàng.**
+- Không tự đóng buổi khi hết giờ; host bấm kết thúc. Kết thúc không có nghĩa đã thu đủ.
 
-## Prompt bắt đầu gợi ý
+## Quy ước khi đổi yêu cầu
 
-> Đọc AGENTS.md (gồm mục "Quy trình hai AI") và docs/00_START_HERE.md, rồi các tài liệu chuẩn theo thứ tự. Làm đúng vai trò và ticket được giao trong docs/09_IMPLEMENTATION_PLAN.md (BH-06 đã merge main; lượt tiếp theo chỉ BH-07A theo docs/25). Kiểm tra code/schema hiện có, nêu file cần sửa, chỉ làm phạm vi được giao và chạy các kiểm thử trong tiêu chí nghiệm thu, giữ regression các ticket trước. Không chạy SQL cũ hoặc tự deploy Supabase production. Không tự ghi "Done": ghi "Chờ review" kèm bằng chứng. Báo rõ thay đổi, kết quả kiểm thử, phần NOT RUN và việc cần cấu hình ngoài code.
-
-Khi đổi yêu cầu: cập nhật PRD → model/schema → hợp đồng DB → màn hình/backlog trong cùng thay đổi. Không tự suy ra chủ CLB hoặc gộp người từ tên/SĐT.
-
-## Tham khảo sản phẩm: Vmito và Vụt
-
-[14_PRODUCT_LEARNINGS_VMITO_VUT.md](14_PRODUCT_LEARNINGS_VMITO_VUT.md) là bản áp dụng hai báo cáo REA do chủ dự án cung cấp. Đọc phần PD tương ứng khi thực hiện BH-03..07; giữ các giới hạn static/runtime, không thêm dependency/schema theo danh sách thư viện đối thủ. Đây là tài liệu bổ sung yêu cầu, không thay lịch sử kiểm thử hoặc xác nhận sửa BH-02.
-
-## Giao việc BH-06 — 16/10/2026
-
-Chủ dự án giao AI triển khai, Codex review độc lập. [Đầu bài BH-06 và cổng A→B→C→tích hợp](24_BH06_IMPLEMENTATION_HANDOFF.md). Trạng thái 20/10/2026: A/B/C đã Đạt từng phần; **Đạt tích hợp local tại `318bc52`**, đóng I1/I2 theo [review độc lập](reviews/bh06/review_318bc52.md). Đã merge main `e7f7627`, chưa deploy; đầu bài tiếp theo là [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), chưa triển khai.
+Cập nhật theo thứ tự PRD → schema (03) → contract (08) → màn hình (10)/backlog (09) trong cùng thay đổi, ghi quyết định vào STATUS.md. Không suy ra chủ CLB hoặc gộp người từ tên/SĐT. Tài liệu đích không có nghĩa chức năng đã tồn tại: đối chiếu STATUS.md.

@@ -1,14 +1,14 @@
 # BH-02: bàn giao sau review và kiểm thử RLS
 
-> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](../reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](../25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
 
 Ngày 15/10/2026. Baseline: commit `3fa3cdae72ef08895d3ad62f3a31e95dc5b7fa35`. Trạng thái **CHƯA ĐẠT NGHIỆM THU**, không tự chuyển BH-03. Có file migration và tests cấu trúc, nhưng DB tests cô lập cho kết quả 18 PASS / 15 FAIL trên 33 ca.
 
 ## Đọc trước khi tiếp tục
 
-1. [Code review F1–F6](reviews/bh02/code_review.md).
-2. [Kết quả thực thi và F7](reviews/bh02/rls_test_report.md).
-3. [Expected/actual từng ca](reviews/bh02/rls_test_results.json).
+1. [Code review F1–F6](../reviews/bh02/code_review.md).
+2. [Kết quả thực thi và F7](../reviews/bh02/rls_test_report.md).
+3. [Expected/actual từng ca](../reviews/bh02/rls_test_results.json).
 4. `03_DATABASE.md`, `08_DOMAIN_CONTRACTS.md`, ADR và AG-02 như nguồn yêu cầu.
 
 33 ca không phải tỷ lệ bảo mật tổng thể. Auth stub chỉ mô phỏng auth.users/auth.uid và các role; chưa kiểm PostgREST HTTP/JWT, full Supabase, concurrency hay các RPC BH-05/BH-06 chưa triển khai. Không chạy writes/tests trên production. Fixture chỉ chứa email/phone/bank giả.
@@ -58,7 +58,7 @@ Runner không chứa triển khai sửa lỗi. Nếu API read được đổi sa
 
 - **Môi trường**: Container Docker PostgreSQL `bh02-review-postgres` (image `postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24`), `--network none`, tmpfs data.
 - **Kết quả runner**: **33/33 PASS, 0 FAIL** (100% pass). Toàn bộ F1–F7 đã khắc phục triệt để trên cả schema sạch (`clean`) và schema nâng cấp (`legacy`).
-- **File bằng chứng**: [rls_test_results_20261015115541.json](reviews/bh02/rls_test_results_20261015115541.json).
+- **File bằng chứng**: [rls_test_results_20261015115541.json](../reviews/bh02/rls_test_results_20261015115541.json).
 - **Kiểm thử Flutter**: 10/10 schema migration tests passed; toàn bộ 38/38 flutter tests passed; `flutter analyze` 0 issues.
 - **Kết luận**: BH-02 chính thức **ĐÃ ĐẠT NGHIỆM THU**, đủ điều kiện chuyển sang ticket BH-03.
 
@@ -66,7 +66,7 @@ Runner không chứa triển khai sửa lỗi. Nếu API read được đổi sa
 
 **Trạng thái hiện hành: BH-02 chưa đạt nghiệm thu đầy đủ, chờ sửa H1–H3.** Mục nghiệm thu 33/33 phía trên giữ làm lịch sử của bộ ca cũ, không phải kết luận cuối sau review mở rộng. Đã xác nhận độc lập 33/33 ca cũ PASS; thêm 6 ca FAIL, tổng 39 ca = 33 PASS / 6 FAIL. Không sửa expected để hợp thức hóa lỗi.
 
-Bằng chứng: [review bổ sung](reviews/bh02/review_15ef59b.md), [33 ca cũ](reviews/bh02/verification_15ef59b_baseline.json), [6 ca bổ sung](reviews/bh02/verification_15ef59b_extended.json). Tất cả là PostgreSQL cô lập với Auth stub tối thiểu, chưa kiểm full Supabase HTTP/JWT/production.
+Bằng chứng: [review bổ sung](../reviews/bh02/review_15ef59b.md), [33 ca cũ](../reviews/bh02/verification_15ef59b_baseline.json), [6 ca bổ sung](../reviews/bh02/verification_15ef59b_extended.json). Tất cả là PostgreSQL cô lập với Auth stub tối thiểu, chưa kiểm full Supabase HTTP/JWT/production.
 
 | ID | Mức | Cần sửa | Acceptance |
 |---|---|---|---|
@@ -96,8 +96,8 @@ Ngoài cổng trước đó, H1–H3 phải có regression PASS trên clean/lega
 
 - **Môi trường**: Container Docker PostgreSQL `bh02-review-postgres` (image `postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24`), `--network none`, tmpfs data.
 - **Migration Content Hash (SHA256)**: `91680c9b32fc438057293db0e4df29f4b979f50ee6e00a5ea08c6603e3967e50`.
-- **Kết quả runner 33 ca baseline**: **33/33 PASS, 0 FAIL** (kết quả tại [rls_test_results_20261015122655.json](reviews/bh02/rls_test_results_20261015122655.json)).
-- **Kết quả runner 14 ca mở rộng (extended & regression)**: **14/14 PASS, 0 FAIL** (kết quả tại [extended_results_20261015122655.json](reviews/bh02/extended_results_20261015122655.json)), bao gồm:
+- **Kết quả runner 33 ca baseline**: **33/33 PASS, 0 FAIL** (kết quả tại [rls_test_results_20261015122655.json](../reviews/bh02/rls_test_results_20261015122655.json)).
+- **Kết quả runner 14 ca mở rộng (extended & regression)**: **14/14 PASS, 0 FAIL** (kết quả tại [extended_results_20261015122655.json](../reviews/bh02/extended_results_20261015122655.json)), bao gồm:
   - 6 ca ban đầu từ review 15ef59b: treasurer roster, treasurer payment, member/pending chặn snapshot, legacy time và venue mapping.
   - 8 ca bổ sung: role finance độc lập (không management), waitlisted/cancelled chặn snapshot, RPC payment instructions whitelist/chặn pending, và legacy venue_id/ends_at update.
 - **Tổng số DB tests**: **47/47 PASS (100%)**.

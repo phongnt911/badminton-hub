@@ -1,6 +1,6 @@
 # BH-03 — CLB, thành viên và tài khoản nhận tiền
 
-> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> **Hiện hành 20/10/2026:** Nội dung dưới là snapshot lịch sử; không dùng lỗi hoặc prompt cũ để triển khai lại ticket đã nghiệm thu. BH-06 Đạt tích hợp local tại `318bc52` ([review](../reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](../25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
 
 Ngày 15/10/2026. Đây là đầu bài triển khai, chưa phải chức năng đã có. Baseline chuẩn bị: f61f840 (schema remediation 11aaec7). IDE tiếp tục từ HEAD và thay đổi local thực tế, không reset hoặc làm lại BH-01/BH-02. Tài liệu này làm rõ BH-03; nếu hợp đồng khác chưa thống nhất thì báo đúng điểm xung đột trước khi sửa phần liên quan.
 
@@ -8,7 +8,7 @@ Ngày 15/10/2026. Đây là đầu bài triển khai, chưa phải chức năng 
 
 Một host đã đăng nhập tạo CLB, thêm thành viên từ Zalo chưa có account, xem danh sách theo quyền, cập nhật thông tin CLB và cấu hình ngân hàng nhận tiền. Dữ liệu bền vững, RPC nguyên tử, có audit/idempotency. Số dư quỹ chỉ đọc đúng quyền, chưa ghi thu/chi trong BH-03.
 
-Áp dụng nghiên cứu [Vmito/Vụt](14_PRODUCT_LEARNINGS_VMITO_VUT.md): vận hành CLB ít bước, phân biệt thao tác quản lý với view thành viên; tài khoản ngân hàng private. Không thêm chat, OTP, push, GPS, camera hoặc SDK chỉ vì report có tích hợp.
+Áp dụng nghiên cứu [Vmito/Vụt](../14_PRODUCT_LEARNINGS_VMITO_VUT.md): vận hành CLB ít bước, phân biệt thao tác quản lý với view thành viên; tài khoản ngân hàng private. Không thêm chat, OTP, push, GPS, camera hoặc SDK chỉ vì report có tích hợp.
 
 Không triển khai tạo buổi/đăng ký/thu tiền/quỹ mutation, invoice, phí tháng hoặc xoay tua ở ticket này. Chuyển các nút demo ghi quỹ sang trạng thái chưa khả dụng với nhãn rõ thay vì gọi API sai. Không xóa code tiện ích khác ngoài phần tích hợp bị ảnh hưởng.
 

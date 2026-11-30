@@ -1,19 +1,19 @@
 # BH-05 — Đăng ký / duyệt / huỷ / danh sách chờ (bàn giao, nhánh tích hợp)
 
-> **Hiện hành 20/10/2026:** BH-05 giữ kết luận theo tested SHA bên dưới; BH-06 đã Đạt tích hợp local tại 318bc52 và merge main e7f7627. [Xác minh merge](reviews/bh06/main_merge_e7f7627.md); điểm tiếp tục [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa apply staging/production hoặc nghiệm thu HTTP/JWT/thiết bị/ngân hàng thật. Nội dung bàn giao BH-05 phía dưới giữ làm lịch sử.
+> **Hiện hành 20/10/2026:** BH-05 giữ kết luận theo tested SHA bên dưới; BH-06 đã Đạt tích hợp local tại 318bc52 và merge main e7f7627. [Xác minh merge](../reviews/bh06/main_merge_e7f7627.md); điểm tiếp tục [BH-07A](../25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa apply staging/production hoặc nghiệm thu HTTP/JWT/thiết bị/ngân hàng thật. Nội dung bàn giao BH-05 phía dưới giữ làm lịch sử.
 
-**Kết luận BH-05 tại thời điểm 16/10/2026: Đạt tích hợp A+B+C tại `d769531` ([review_d769531.md](reviews/bh05/review_d769531.md)); hồi quy main tại `3a34883` đạt 137 Flutter + 251 DB ([review_main_3a34883.md](reviews/bh05/review_main_3a34883.md)). Chưa cho phép deploy production. Đoạn trạng thái ngay dưới đây là snapshot trước review, giữ làm lịch sử.**
+**Kết luận BH-05 tại thời điểm 16/10/2026: Đạt tích hợp A+B+C tại `d769531` ([review_d769531.md](../reviews/bh05/review_d769531.md)); hồi quy main tại `3a34883` đạt 137 Flutter + 251 DB ([review_main_3a34883.md](../reviews/bh05/review_main_3a34883.md)). Chưa cho phép deploy production. Đoạn trạng thái ngay dưới đây là snapshot trước review, giữ làm lịch sử.**
 
 Cập nhật tài liệu đã được chủ dự án xác nhận: B1–B9 đã áp dụng; C1-01..04 cập nhật hợp đồng §12 và C2-01 cập nhật hash LF/CRLF ở §3. Xem [trạng thái xử lý audit và điểm tiếp tục](23_DOC_AUDIT_FOLLOWUP.md).
 
 Ngày: 16/10/2026 (Việt Nam). Trạng thái: **CHỜ REVIEW (bản tích hợp, vòng sửa 1)** — A, B, C đã được gộp
 trên nhánh `feat/bh05-integration` theo thứ tự A→B→C và cả ba đã **Đạt** độc lập. Review tích hợp
-[review_c7ed6d5.md](reviews/bh05/review_c7ed6d5.md) kết luận **Chưa đạt** với I1 (P1)/I2 (P2); đã sửa cả hai
+[review_c7ed6d5.md](../reviews/bh05/review_c7ed6d5.md) kết luận **Chưa đạt** với I1 (P1)/I2 (P2); đã sửa cả hai
 tại `a41b48a` (thêm RPC `start_session` + đường đăng ký lại) và **chờ review lại**.
 **Chưa** apply staging/production, **chưa** kiểm PostgREST HTTP/JWT thật.
 
 Baseline: `d8dfe74` (đã đạt 104 Flutter + 161 DB). Hợp đồng RPC:
-[08_DOMAIN_CONTRACTS.md](08_DOMAIN_CONTRACTS.md) §12. Người triển khai **không** tự ghi "Done";
+[08_DOMAIN_CONTRACTS.md](../08_DOMAIN_CONTRACTS.md) §12. Người triển khai **không** tự ghi "Done";
 trạng thái cao nhất trong lượt này là "Chờ review".
 
 ## 1. Phạm vi đã làm
@@ -34,9 +34,9 @@ Theo quy trình hai AI trong `AGENTS.md`, BH-05 được tách phần A/B/C, m�
 
 | Phần | Nhánh | Commit code | Kết luận review gần nhất | Bằng chứng |
 |---|---|---|---|---|
-| A — DB/RPC/RLS | `feat/bh05a-db` | `dae8763` | **Đạt** tại `9f2d455` | [review_9f2d455.md](reviews/bh05/review_9f2d455.md) |
-| B — model/repository/provider | `feat/bh05b-data` | `33277ea` | **Đạt** tại `cf65199` | [review_cf65199.md](reviews/bh05/review_cf65199.md) |
-| C — UI màn chi tiết buổi | `feat/bh05c-ui` | `7707a76` | **Đạt** tại `1f1f9ce` (kết luận `678ee95`) | [review_1f1f9ce.md](reviews/bh05/review_1f1f9ce.md) |
+| A — DB/RPC/RLS | `feat/bh05a-db` | `dae8763` | **Đạt** tại `9f2d455` | [review_9f2d455.md](../reviews/bh05/review_9f2d455.md) |
+| B — model/repository/provider | `feat/bh05b-data` | `33277ea` | **Đạt** tại `cf65199` | [review_cf65199.md](../reviews/bh05/review_cf65199.md) |
+| C — UI màn chi tiết buổi | `feat/bh05c-ui` | `7707a76` | **Đạt** tại `1f1f9ce` (kết luận `678ee95`) | [review_1f1f9ce.md](../reviews/bh05/review_1f1f9ce.md) |
 
 Nhánh tích hợp `feat/bh05-integration` (tách từ `main` = `da1285d`):
 
@@ -68,7 +68,7 @@ Nội dung:
 - Helper nội bộ `registration_result(...)`, `bump_billing_input_version(...)` bị `REVOKE` khỏi mọi role client.
 - Mọi mutation: `SECURITY DEFINER`, `search_path = public, pg_temp`, `REVOKE PUBLIC/anon` + `GRANT authenticated`, idempotency theo actor/operation/request + hash canonical ổn định, audit, `FOR UPDATE` khoá và kiểm lại lifecycle/deadline/quyền/state trong cùng transaction.
 
-Chi tiết hợp đồng từng RPC: [08_DOMAIN_CONTRACTS.md §12](08_DOMAIN_CONTRACTS.md).
+Chi tiết hợp đồng từng RPC: [08_DOMAIN_CONTRACTS.md §12](../08_DOMAIN_CONTRACTS.md).
 
 Ghi chú hash hiện hành 16/10/2026 (C2-01 đã được chủ dự án duyệt): các giá trị trên là SHA256 byte **blob Git LF**, cũng khớp checkout LF và JSON hồi quy main tại `3a34883`. Hash phụ thuộc kiểu xuống dòng; không thay migration để khớp hash của checkout khác.
 
@@ -155,7 +155,7 @@ Widget/provider test Flutter mới: đăng ký thành công, lời mời chờ �
 - Thiết bị thật / web thật, deep link OS-level: chưa chạy.
 - Apply migration lên staging/production, diễn tập backup/restore: chưa chạy (không tự apply production).
 - Cạnh tranh chỉ ở mức đa kết nối **trong cùng PostgreSQL** (deterministic bằng lock + `pg_sleep`), chưa qua HTTP đồng thời thực tế.
-- Nghiệm thu bản tích hợp: **Đạt** tại `d769531` ([review_d769531.md](reviews/bh05/review_d769531.md)); snapshot Chưa đạt/chờ review lại trước đó là lịch sử (review_c7ed6d5).
+- Nghiệm thu bản tích hợp: **Đạt** tại `d769531` ([review_d769531.md](../reviews/bh05/review_d769531.md)); snapshot Chưa đạt/chờ review lại trước đó là lịch sử (review_c7ed6d5).
 - Host thu hồi lời mời qua HTTP trong lúc client đang refresh: chưa kiểm.
 
 ## 9. Việc còn lại trước pilot
@@ -168,7 +168,7 @@ Widget/provider test Flutter mới: đăng ký thành công, lời mời chờ �
 
 ## 10. Điểm tiếp tục
 
-Ticket kế tiếp: **BH-06** (chốt phí / VietQR / thu tiền) theo AG-06 trong [12_ANTIGRAVITY_PROMPTS.md](12_ANTIGRAVITY_PROMPTS.md). Giữ regression 137 Flutter + 251 DB. Các mục R2/R6/R7 trong [09_IMPLEMENTATION_PLAN.md](09_IMPLEMENTATION_PLAN.md) đã có bản triển khai local/staging, **chưa** đóng ở mức production.
+Ticket kế tiếp: **BH-06** (chốt phí / VietQR / thu tiền) theo AG-06 trong [12_ANTIGRAVITY_PROMPTS.md](12_ANTIGRAVITY_PROMPTS.md). Giữ regression 137 Flutter + 251 DB. Các mục R2/R6/R7 trong [09_IMPLEMENTATION_PLAN.md](09_LOG_2026-10.md) đã có bản triển khai local/staging, **chưa** đóng ở mức production.
 
 ## Phụ lục — các vòng sửa review đã gộp
 
@@ -177,18 +177,18 @@ Ticket kế tiếp: **BH-06** (chốt phí / VietQR / thu tiền) theo AG-06 tro
 - C: C1 (UI bỏ qua loading/error lời mời), C2 (buổi đầy chặn đăng ký danh sách chờ), C3 (dialog thành viên dùng roster sai scope), C1-R (đang tải lại vẫn cho chấp nhận bằng cache cũ) — `lib/screens/session_detail_screen.dart`, `lib/providers/club_provider.dart`.
 - Tích hợp 1: I1 (thiếu đường published→in_progress) — migration `20261016100000` RPC `start_session` + repository/provider/UI; I2 (UI không có đường đăng ký lại sau huỷ) — `lib/screens/session_detail_screen.dart`.
 
-Lịch sử đầy đủ theo từng vòng: [docs/09_IMPLEMENTATION_PLAN.md](09_IMPLEMENTATION_PLAN.md) và [docs/reviews/bh05/](reviews/bh05/).
+Lịch sử đầy đủ theo từng vòng: [docs/09_IMPLEMENTATION_PLAN.md](09_LOG_2026-10.md) và [docs/reviews/bh05/](../reviews/bh05).
 
 ## Kết luận review tích hợp — c7ed6d5 (đã được thay thế bởi d769531)
 
-**Chưa đạt tích hợp** theo [review_c7ed6d5.md](reviews/bh05/review_c7ed6d5.md), ngày 16/10/2026. I1 (P1) thiếu đường start buổi để đi tới attendance; I2 (P2) UI không có đăng ký lại sau hủy dù RPC hỗ trợ. Các mục Chờ review phía trên là snapshot trước kết luận này. Đạt riêng A/B/C không thay nghiệm thu tích hợp. Chi tiết kiểm chứng và NOT RUN trong báo cáo; không apply remote DB hoặc merge main.
+**Chưa đạt tích hợp** theo [review_c7ed6d5.md](../reviews/bh05/review_c7ed6d5.md), ngày 16/10/2026. I1 (P1) thiếu đường start buổi để đi tới attendance; I2 (P2) UI không có đăng ký lại sau hủy dù RPC hỗ trợ. Các mục Chờ review phía trên là snapshot trước kết luận này. Đạt riêng A/B/C không thay nghiệm thu tích hợp. Chi tiết kiểm chứng và NOT RUN trong báo cáo; không apply remote DB hoặc merge main.
 
 > Ghi chú của người triển khai: đã sửa **I1 + I2** trong vòng sửa 1 tại `a41b48a` (RPC `start_session` + nút bắt đầu buổi; nút đăng ký lại), kèm 5 test widget/tích hợp và 3 ca runner mới; `flutter analyze` sạch, `flutter test` **137/137**, DB **251/251**. Trạng thái giữ ở mức **Chờ review** cho tới kết luận của reviewer.
 
 ## Kết luận review tích hợp mới nhất — d769531
 
-**Đạt tích hợp BH-05 A+B+C** theo [review_d769531.md](reviews/bh05/review_d769531.md), ngày 16/10/2026. Kết luận thay snapshot Chưa đạt/Chờ review trước đây; giữ chúng làm lịch sử. Reviewer tự chạy analyze sạch, 137 Flutter +90 DB +2 widget probes +1 kiểm tra real repository/provider→SQL PASS. Full HTTP/PostgREST/JWT, thiết bị/browser e2e và staging/production apply vẫn NOT RUN; chưa cho phép deploy production hoặc tự merge main.
+**Đạt tích hợp BH-05 A+B+C** theo [review_d769531.md](../reviews/bh05/review_d769531.md), ngày 16/10/2026. Kết luận thay snapshot Chưa đạt/Chờ review trước đây; giữ chúng làm lịch sử. Reviewer tự chạy analyze sạch, 137 Flutter +90 DB +2 widget probes +1 kiểm tra real repository/provider→SQL PASS. Full HTTP/PostgREST/JWT, thiết bị/browser e2e và staging/production apply vẫn NOT RUN; chưa cho phép deploy production hoặc tự merge main.
 
 ## Kiểm thử main sau merge — 3a34883
 
-Ngày 16/10/2026: reviewer chạy lại trên checkout main sạch tại `3a34883`, analyze sạch, **137/137 Flutter +251/251 DB PASS**, tất cả exit 0. [Báo cáo và bằng chứng](reviews/bh05/review_main_3a34883.md). Full HTTP/JWT, thiết bị/browser e2e và staging/production apply vẫn NOT RUN; chưa cho phép deploy production chỉ từ kết quả này.
+Ngày 16/10/2026: reviewer chạy lại trên checkout main sạch tại `3a34883`, analyze sạch, **137/137 Flutter +251/251 DB PASS**, tất cả exit 0. [Báo cáo và bằng chứng](../reviews/bh05/review_main_3a34883.md). Full HTTP/JWT, thiết bị/browser e2e và staging/production apply vẫn NOT RUN; chưa cho phép deploy production chỉ từ kết quả này.

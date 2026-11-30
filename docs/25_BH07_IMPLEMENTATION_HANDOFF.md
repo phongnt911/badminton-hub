@@ -7,7 +7,9 @@ Ngày 20/10/2026 (Việt Nam). Chủ dự án giao merge BH-06 lên main, cập 
 - BH-06 Đạt tích hợp local tại `318bc52`, công bố review tại `b3bcfbb`: [review và bằng chứng](reviews/bh06/review_318bc52.md). I1/I2 đã đóng; giữ lịch sử các review theo tested SHA.
 - `chore/ai-roles` đã merge vào main tại `eaeb209`; BH-06 merge vào main tại `e7f7627`. Checkout mới dùng main mới nhất, ghi full base SHA và kiểm nó chứa cả hai merge này. Không bắt đầu BH-07 từ main BH-05 cũ hoặc cherry-pick lại BH-06.
 - Baseline reviewer BH-06: analyze sạch, **190 Flutter +335 DB hồi quy** (33+14+48+22+44+90+84), **7 tích hợp +3 nâng cấp +2 probe PASS**. [Xác minh merge main](reviews/bh06/main_merge_e7f7627.md) phân biệt kiểm tra mới trên main với bằng chứng DB trước merge.
-- Đọc [IMPLEMENTER](ai/IMPLEMENTER.md), [REVIEWER](ai/REVIEWER.md), AGENTS, docs/00, docs/04, [backlog](09_IMPLEMENTATION_PLAN.md), [contract](08_DOMAIN_CONTRACTS.md), [flows](10_SCREEN_FLOWS.md) và [ADR](11_ARCHITECTURE_DECISIONS.md).
+- Đọc [IMPLEMENTER](ai/IMPLEMENTER.md), [REVIEWER](ai/REVIEWER.md), AGENTS, docs/00, docs/04, [backlog](archive/09_LOG_2026-10.md), [contract](08_DOMAIN_CONTRACTS.md), [flows](10_SCREEN_FLOWS.md) và [ADR](11_ARCHITECTURE_DECISIONS.md).
+
+> **Quy trình từ 30/11/2026** ([AGENTS](../AGENTS.md)): A giữ cổng review độc lập (đụng DB). **B + C làm chung một nhánh**, bàn giao một lần khi lịch sử/tổng kết chạy từ DB tới UI; B/C chỉ đọc dữ liệu nên CI xanh + chủ dự án xem nhanh, trừ khi có thay đổi DB/RPC. D giữ review độc lập. Bảng cổng bên dưới là kế hoạch ban đầu.
 
 ## 2. Phạm vi BH-07 và các cổng
 

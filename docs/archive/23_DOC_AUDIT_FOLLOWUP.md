@@ -1,16 +1,16 @@
 # Xác nhận và trạng thái tài liệu sau audit BH-05
 
-Ngày 16/10/2026 (Việt Nam). Chủ dự án xác nhận: “làm theo đề xuất, tích toàn bộ mục B”, cập nhật tài liệu/trạng thái toàn bộ docs và push để tiếp tục. Phạm vi **chỉ Markdown**, không mở ticket code hoặc cấp quyền deploy. Bản ghi này thay trạng thái chờ quyết định của [audit ban đầu](reviews/bh05/doc_audit_after_bh05.md); audit/review cũ giữ nguyên theo thời điểm và vị trí dòng lúc rà soát.
+Ngày 16/10/2026 (Việt Nam). Chủ dự án xác nhận: “làm theo đề xuất, tích toàn bộ mục B”, cập nhật tài liệu/trạng thái toàn bộ docs và push để tiếp tục. Phạm vi **chỉ Markdown**, không mở ticket code hoặc cấp quyền deploy. Bản ghi này thay trạng thái chờ quyết định của [audit ban đầu](../reviews/bh05/doc_audit_after_bh05.md); audit/review cũ giữ nguyên theo thời điểm và vị trí dòng lúc rà soát.
 
 ## Hiện hành 20/10/2026
 
-BH-06 đã Đạt tích hợp local tại 318bc52 và merge main e7f7627; [review](reviews/bh06/review_318bc52.md), [xác minh merge](reviews/bh06/main_merge_e7f7627.md). Chủ dự án giao merge/cập nhật tiến độ/chuẩn bị prompt BH-07; [đầu bài BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md) đã chuẩn bị, chưa triển khai. Nội dung audit 16/10 phía dưới giữ nguyên theo thời điểm, không dùng chỉ dẫn BH-06 chưa làm bên dưới làm hiện trạng mới. Chưa deploy/apply DB thật hoặc nghiệm thu HTTP/JWT/thiết bị/ngân hàng thật.
+BH-06 đã Đạt tích hợp local tại 318bc52 và merge main e7f7627; [review](../reviews/bh06/review_318bc52.md), [xác minh merge](../reviews/bh06/main_merge_e7f7627.md). Chủ dự án giao merge/cập nhật tiến độ/chuẩn bị prompt BH-07; [đầu bài BH-07A](../25_BH07_IMPLEMENTATION_HANDOFF.md) đã chuẩn bị, chưa triển khai. Nội dung audit 16/10 phía dưới giữ nguyên theo thời điểm, không dùng chỉ dẫn BH-06 chưa làm bên dưới làm hiện trạng mới. Chưa deploy/apply DB thật hoặc nghiệm thu HTTP/JWT/thiết bị/ngân hàng thật.
 
 ## Snapshot xác nhận 16/10/2026 và điểm tiếp tục khi đó
 
-BH-01..05 đã triển khai ở mức kiểm thử local/PostgreSQL cô lập + Auth stub. **BH-05 Đạt tích hợp A+B+C** tại `d769531` theo [review độc lập](reviews/bh05/review_d769531.md). Hồi quy main `3a34883`: analyze sạch, **137/137 Flutter + 251/251 DB** theo [review và bằng chứng](reviews/bh05/review_main_3a34883.md). Không có lần chạy app/DB mới trong lượt cập nhật tài liệu này.
+BH-01..05 đã triển khai ở mức kiểm thử local/PostgreSQL cô lập + Auth stub. **BH-05 Đạt tích hợp A+B+C** tại `d769531` theo [review độc lập](../reviews/bh05/review_d769531.md). Hồi quy main `3a34883`: analyze sạch, **137/137 Flutter + 251/251 DB** theo [review và bằng chứng](../reviews/bh05/review_main_3a34883.md). Không có lần chạy app/DB mới trong lượt cập nhật tài liệu này.
 
-**Ticket tiếp theo BH-06/AG-06**: chốt phí, VietQR, thu tiền/quỹ theo [backlog](09_IMPLEMENTATION_PLAN.md), [contract](08_DOMAIN_CONTRACTS.md), [ADR](11_ARCHITECTURE_DECISIONS.md), [prompt](12_ANTIGRAVITY_PROMPTS.md). Giữ regression đã có, không triển khai lại AG-00..05 hoặc tạo lại start_session đã có. Việc thực thi BH-06 là lượt công việc tiếp theo, chưa được thực hiện bởi thay đổi docs này. BH-06..09 chưa triển khai; BH-10 là đề xuất sau pilot.
+**Ticket tiếp theo BH-06/AG-06**: chốt phí, VietQR, thu tiền/quỹ theo [backlog](09_LOG_2026-10.md), [contract](../08_DOMAIN_CONTRACTS.md), [ADR](../11_ARCHITECTURE_DECISIONS.md), [prompt](12_ANTIGRAVITY_PROMPTS.md). Giữ regression đã có, không triển khai lại AG-00..05 hoặc tạo lại start_session đã có. Việc thực thi BH-06 là lượt công việc tiếp theo, chưa được thực hiện bởi thay đổi docs này. BH-06..09 chưa triển khai; BH-10 là đề xuất sau pilot.
 
 NOT RUN vẫn giữ: PostgREST HTTP/JWT thật; thiết bị/browser e2e và OS deep link; apply staging/production; backup/restore; concurrency qua HTTP, kể cả revoke khi client refresh. Cụm local/staging ở tài liệu cũ là nhãn mức triển khai, không chứng minh apply staging thật. Không cho phép deploy production từ việc duyệt docs.
 
@@ -45,19 +45,19 @@ Tất cả file Markdown trực tiếp trong docs/ được rà soát và có tr
 
 | Tài liệu | Vai trò và xử lý trạng thái |
 |---|---|
-| [00_START_HERE.md](00_START_HERE.md) | Entrypoint/trạng thái hiện hành; nối xác nhận A/B/C và BH-06. |
-| [01_PRD_SPEC.md](01_PRD_SPEC.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
-| [02_ARCHITECTURE.md](02_ARCHITECTURE.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
-| [03_DATABASE.md](03_DATABASE.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
-| [04_LLM_RULES.md](04_LLM_RULES.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [00_START_HERE.md](../00_START_HERE.md) | Entrypoint/trạng thái hiện hành; nối xác nhận A/B/C và BH-06. |
+| [01_PRD_SPEC.md](../01_PRD_SPEC.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [02_ARCHITECTURE.md](../02_ARCHITECTURE.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [03_DATABASE.md](../03_DATABASE.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [04_LLM_RULES.md](../04_LLM_RULES.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
 | [07_HOST_FIRST_REVIEW.md](07_HOST_FIRST_REVIEW.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
-| [08_DOMAIN_CONTRACTS.md](08_DOMAIN_CONTRACTS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
-| [09_IMPLEMENTATION_PLAN.md](09_IMPLEMENTATION_PLAN.md) | Entrypoint/trạng thái hiện hành; nối xác nhận A/B/C và BH-06. |
-| [10_SCREEN_FLOWS.md](10_SCREEN_FLOWS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
-| [11_ARCHITECTURE_DECISIONS.md](11_ARCHITECTURE_DECISIONS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [08_DOMAIN_CONTRACTS.md](../08_DOMAIN_CONTRACTS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [09_IMPLEMENTATION_PLAN.md](09_LOG_2026-10.md) | Entrypoint/trạng thái hiện hành; nối xác nhận A/B/C và BH-06. |
+| [10_SCREEN_FLOWS.md](../10_SCREEN_FLOWS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
+| [11_ARCHITECTURE_DECISIONS.md](../11_ARCHITECTURE_DECISIONS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
 | [12_ANTIGRAVITY_PROMPTS.md](12_ANTIGRAVITY_PROMPTS.md) | Đặc tả/quy tắc hiện hành; phân biệt yêu cầu đích với triển khai đã kiểm, nối trạng thái BH-05/BH-06. |
 | [13_BH02_REVIEW_HANDOFF.md](13_BH02_REVIEW_HANDOFF.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
-| [14_PRODUCT_LEARNINGS_VMITO_VUT.md](14_PRODUCT_LEARNINGS_VMITO_VUT.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
+| [14_PRODUCT_LEARNINGS_VMITO_VUT.md](../14_PRODUCT_LEARNINGS_VMITO_VUT.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
 | [15_BH03_IMPLEMENTATION_HANDOFF.md](15_BH03_IMPLEMENTATION_HANDOFF.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
 | [16_BH03_IMPLEMENTATION_SUMMARY.md](16_BH03_IMPLEMENTATION_SUMMARY.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
 | [17_BH03_REMEDIATION.md](17_BH03_REMEDIATION.md) | Giữ snapshot/baseline, thêm nhãn hiện hành và chỉ dẫn BH-06; không dùng prompt/lỗi cũ để giao lại ticket. |
@@ -69,7 +69,7 @@ Tất cả file Markdown trực tiếp trong docs/ được rà soát và có tr
 | [STATUS_HISTORY.md](STATUS_HISTORY.md) | Giữ tám mục nguyên văn; thêm nhật ký xác nhận hiện hành. |
 | [23_DOC_AUDIT_FOLLOWUP.md](23_DOC_AUDIT_FOLLOWUP.md) | Bản ghi xác nhận và trạng thái áp dụng hiện hành của lượt này. |
 
-Các Markdown trong `docs/reviews/` và báo cáo nguồn `docs/research/competitors/` giữ nguyên: tested commit, phát hiện và số kiểm thử thuộc thời điểm của mỗi báo cáo. [Audit C](reviews/bh05/doc_audit_after_bh05.md) là snapshot trước sửa; bốn điểm hợp đồng và một điểm hash đã được xử lý ở docs/08, docs/22 theo checklist phía trên. Không sửa đè review hoặc nghiên cứu để biến baseline thành kết luận mới. SQL legacy docs/05, docs/06 không thay và không chạy.
+Các Markdown trong `docs/reviews/` và báo cáo nguồn `docs/research/competitors/` giữ nguyên: tested commit, phát hiện và số kiểm thử thuộc thời điểm của mỗi báo cáo. [Audit C](../reviews/bh05/doc_audit_after_bh05.md) là snapshot trước sửa; bốn điểm hợp đồng và một điểm hash đã được xử lý ở docs/08, docs/22 theo checklist phía trên. Không sửa đè review hoặc nghiên cứu để biến baseline thành kết luận mới. SQL legacy docs/05, docs/06 không thay và không chạy.
 
 ## Kiểm tra tài liệu trong lượt này
 

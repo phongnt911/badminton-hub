@@ -1,6 +1,6 @@
 # Kiến trúc tổng thể — đặc tả đích
 
-> **Hiện hành 20/10/2026:** Giữ Flutter/Provider/Supabase và lớp typed hiện có; không dựng lại scaffold BH-01..06. BH-06 Đạt tích hợp local tại `318bc52` ([review](reviews/bh06/review_318bc52.md)), đã merge vào main tại `e7f7627`; docs/ai đã có trên main (`eaeb209`). Baseline review: analyze sạch, 190 Flutter +335 DB, 7 tích hợp +3 nâng cấp +2 probe PASS. Điểm tiếp tục: [BH-07A](25_BH07_IMPLEMENTATION_HANDOFF.md), đầu bài đã chuẩn bị, chưa triển khai. Chưa nghiệm thu HTTP/JWT/Auth thật, thiết bị/ngân hàng thật, staging/production, backup/restore hoặc concurrency HTTP; merge code không phải deploy.
+> Trạng thái triển khai: xem [STATUS.md](STATUS.md). File này là đặc tả, không phải báo cáo tiến độ.
 
 Phiên bản 1.1 · 14/10/2026. Giữ Flutter/Dart, Provider, Supabase PostgreSQL/Auth/Storage. Phiên bản SDK thực tế lấy từ pubspec và toolchain đã xác minh, không tự nâng SDK theo tài liệu.
 
@@ -15,7 +15,6 @@ flowchart LR
   R --> P[PostgreSQL RPC nghiệp vụ]
   D --> DB[(PostgreSQL)]
   P --> DB
-  R --> S[Storage riêng: biên lai]
   F --> Q[VietQR: ảnh QR]
   DB --> V[Public projection / dữ liệu riêng theo quyền]
 ```
@@ -40,35 +39,21 @@ Chi tiết session sử dụng các module trên qua repository/provider, không
 ```text
 lib/
   main.dart                     # bootstrap, provider gốc
-  core/
-    app_constants.dart          # cấu hình public, không secret
-    vietqr_helper.dart
-    routing/                    # route ID, login return URL
-    money/                      # chia phí/định dạng thuần Dart
-  models/                       # model typed, enum, fromJson/toJson
-  data/
-    supabase_service.dart       # tương thích tạm thời trong refactor
-    auth_repository.dart
-    club_repository.dart
-    session_repository.dart
-    finance_repository.dart
-    venue_repository.dart
-  providers/
-    auth_provider.dart
-    club_provider.dart
-    session_provider.dart
-    session_detail_provider.dart
-    finance_provider.dart
-  screens/                      # tổ chức theo màn hình, tách widget khi cần
-    ...
-  widgets/                      # widget dùng chung có nhu cầu thực
+  core/                         # app_config, routes, auth_guard, domain_error, money, time_utils, vietqr_helper
+  models/                       # club, session, finance, venue: typed + fromJson
+  data/                         # auth/club/session/finance/venue repository (nhận client qua constructor)
+  providers/                    # auth/club/session/finance provider
+  screens/                      # màn hình; tách widget khi cần
 supabase/
-  migrations/                   # migration versioned, chỉ tạo khi triển khai BH-02
-  tests/                        # quyền/RPC/concurrency
-  seed.sql                      # dữ liệu giả local/staging
-test/                          # tests Flutter/Dart
- docs/
+  migrations/                   # forward migration versioned (chỉ thêm, không sửa file đã merge)
+docs/reviews/<ticket>/          # runner DB Python + bàn giao/review từng ticket
+scripts/dev/                    # setup DB, check_all, db_test, run_app (dùng chung cho CI và skill)
+test/                           # Flutter unit/widget/provider tests
+.claude/skills/                 # skill Claude Code gọi scripts/dev
+.github/workflows/ci.yml        # CI analyze + test + DB
 ```
+
+Hiện trạng 30/11/2026. Các thư mục mới (ví dụ `widgets/`, provider chi tiết theo route) chỉ tạo khi ticket cần, không dựng scaffold rỗng.
 
 Các thư mục/file mới là đích cho từng backlog, không yêu cầu tạo scaffold rỗng hàng loạt. Giữ Provider; chỉ thêm thư viện khi có yêu cầu thực và đã thống nhất với chủ dự án. Không chuyển framework state management trong MVP.
 
@@ -91,7 +76,7 @@ MVP tải lại sau ghi và khi trở lại màn hình; chống slot vẫn do DB
 - Tách local/staging/production theo cấu hình public build; không hardcode môi trường production cho tests.
 - Public Supabase URL/key có thể ở client; service-role, database password, secrets chỉ ở server/CI có quyền.
 - Auth cấu hình email confirmation, reset URL, mobile/web callback theo môi trường. Deep link và phục hồi sau login phải kiểm thử thật.
-- Storage receipts là private bucket, signed URL ngắn hạn cho người có quyền; giới hạn loại/kích thước file, không đưa biên lai vào bucket public. Biên lai upload là phần bổ sung khi cốt lõi payment đã ổn định.
+- Biên lai upload (Storage) **hoãn, không thuộc lộ trình hiện tại** vì host tự đối chiếu sao kê (quyết định 30/11/2026). Cột `payments.receipt_path` giữ nguyên để không đổi schema; nếu làm lại phải dùng private bucket + signed URL ngắn hạn.
 - VietQR lấy tài khoản của host/CLB đã xác minh cấu hình; không có account thì báo cần thiết lập. Mã QR không phải tín hiệu thanh toán.
 - Migration có thứ tự, review và rehearsal với dữ liệu mẫu; backup trước triển khai. SQL cũ không được xem là migration của kiến trúc mới.
 
