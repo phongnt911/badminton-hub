@@ -184,6 +184,8 @@ Không chạy SQL legacy 05/06 như migration mới, không gộp dữ liệu th
 
 Vai trò: DeepSeek/Antigravity = người triển khai. Codex (GPT-6.1 Sol) = người review độc lập.
 
+Cấu hình hiện hành từ 30/11/2026 (điều phối Claude Code): AGY `agy --model gemini-4-hydrogen-xhigh --effort xhigh --print-timeout 0` (lựa chọn của chủ dự án). Codex review `codex exec -m gpt-6.2-sol -c 'model_reasoning_effort="xhigh"'`; không dùng mặc định vì model mặc định chạy effort thấp/none. Đặt theo từng lệnh, không sửa cấu hình global.
+
 - Người triển khai KHÔNG tự ghi "Done". Chỉ ghi "Chờ review" kèm lệnh đã chạy và bằng chứng. Chỉ người review ghi kết luận Đạt/Chưa đạt.
 - Mỗi lần bàn giao phải gửi kèm prompt reviewer trực tiếp trong chat (không tạo file prompt riêng). Prompt ghi base/tested SHA, docs SHA nếu khác, phạm vi, rủi ro cần kiểm, lệnh reviewer phải tự chạy, đường dẫn báo cáo và mẫu phát hiện P0/P1/P2/NOT RUN.
 - Mỗi ticket chia phần nhỏ (A: DB/RPC, B: model/repository/provider, C: UI), mỗi phần một nhánh `feat/bh05a-...`, commit riêng.
