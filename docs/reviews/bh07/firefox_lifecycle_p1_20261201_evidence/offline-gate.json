@@ -1,0 +1,25 @@
+{
+  "label": "firefox-r2",
+  "gate": "PASS",
+  "observed": {
+    "lifecycle": "in_progress",
+    "version": 2,
+    "players_present": 2,
+    "revision_count": 1,
+    "charge_count": 2,
+    "charge_total": 200000,
+    "completed_audits": 0,
+    "complete_operations": 0,
+    "charges": [
+      100000,
+      100000
+    ],
+    "payments": 0,
+    "billing_current": true
+  },
+  "mismatches": {},
+  "omitted": [
+    "exact_request_operations",
+    "exact_request_audits (payload not retained by guarded wrapper)"
+  ]
+}

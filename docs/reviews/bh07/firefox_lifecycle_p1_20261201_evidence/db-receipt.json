@@ -1,0 +1,17 @@
+{
+  "public_equal": true,
+  "schema_equal": true,
+  "roles_equal": true,
+  "other_sequences_equal": true,
+  "public_tables": 21,
+  "public_rows": 94,
+  "auth_refresh_sequence": [
+    98,
+    99
+  ],
+  "auth_delta_reason": "Owner login during phase 1 (expected)",
+  "raw_file_sha256_before": "fa9ce7b45b62716bb30ae318e16ffc09c0d99ec7f5987f4829f66f8082088c35",
+  "raw_file_sha256_after": "5c1dd4c6477502a8e6375b8aacefc093c95da7bde6d8ed69d1d7071f7264bc0e",
+  "r1_attempts_db": "before/after raw files identical (driver never ran)",
+  "method": "capture_fingerprint via docker exec bh07-android-db; comparison by section"
+}

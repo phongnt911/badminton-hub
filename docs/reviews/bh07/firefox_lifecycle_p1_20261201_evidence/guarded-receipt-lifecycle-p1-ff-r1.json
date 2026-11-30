@@ -1,0 +1,593 @@
+{
+  "schema_version": 1,
+  "dry_run": false,
+  "invocation_id": "8cca2beeba30",
+  "label": "lifecycle-p1-ff-r1",
+  "mode": "precondition",
+  "ok": false,
+  "verdict": "PRECONDITION_FAILED",
+  "exit_code": 3,
+  "exit_code_convention": "0=PASS, 1=GUARD_OR_COLLECTION_ERROR, 2=DRIVER_FAILED, 3=PRECONDITION_FAILED, 4=RUN_INVALID_OCCLUDED",
+  "collection_ok": false,
+  "run_invalid_occluded": false,
+  "invalid_reasons": [],
+  "declared_deviation": null,
+  "session": "bh07-ffg-8cca2beeba30-prec",
+  "started_at_utc": "2026-11-30T18:17:07.6734532+00:00",
+  "finished_at_utc": "2026-11-30T18:17:16.4223938+00:00",
+  "out_dir": ".build/bh07-firefox-headed-guarded",
+  "run_sub_dir": ".build/bh07-firefox-headed-guarded/inv-8cca2beeba30",
+  "receipt_path": ".build/bh07-firefox-headed-guarded/inv-8cca2beeba30/guarded-receipt.json",
+  "driver_path": ".build/web-lifecycle-20261113/firefox-r1-prepare.js",
+  "driver_sha256": "9130a66675c26b500a709d7d476ac623bd2086503b5067a885b4e0bebd19b380",
+  "config": {
+    "browser": {
+      "browserName": "firefox",
+      "launchOptions": {
+        "headless": false
+      }
+    }
+  },
+  "config_path": ".build/bh07-firefox-headed-guarded/inv-8cca2beeba30/run-lifecycle-p1-ff-r1-8cca2beeba30-config.json",
+  "config_sha256": "73e8993e44d750674a60985ec3716720048821d081598d56e84a4527cd917362",
+  "open_argv": [
+    "npx.cmd",
+    "--no-install",
+    "playwright-cli",
+    "-s=bh07-ffg-8cca2beeba30-prec",
+    "open",
+    "about:blank",
+    "--browser=firefox",
+    "--headed",
+    "--config=.build/bh07-firefox-headed-guarded/inv-8cca2beeba30/run-lifecycle-p1-ff-r1-8cca2beeba30-config.json"
+  ],
+  "run_code_argv": [
+    "npx.cmd",
+    "--no-install",
+    "playwright-cli",
+    "-s=bh07-ffg-8cca2beeba30-prec",
+    "run-code",
+    "--filename=.build/web-lifecycle-20261113/firefox-r1-prepare.js"
+  ],
+  "close_argv": [
+    "npx.cmd",
+    "--no-install",
+    "playwright-cli",
+    "-s=bh07-ffg-8cca2beeba30-prec",
+    "close"
+  ],
+  "session_attempted": true,
+  "driver_attempted": false,
+  "open_exit": 0,
+  "run_code_exit": null,
+  "close_exit": 0,
+  "driver_ok": false,
+  "driver_error": null,
+  "driver_result": null,
+  "driver_log_path": null,
+  "driver_log_sha256": null,
+  "driver_raw_output_sha256": null,
+  "case_error": "PRECONDITION_FAILED",
+  "cleanup_ok": true,
+  "cleanup_error": null,
+  "cleanup_scope": {
+    "cim_timeout_count": 0,
+    "cim_timeout_unverified_stop_count": 0,
+    "run_code_kill_attempted": false,
+    "run_code_root_exit_verified": null,
+    "run_code_descendants_exit_verified": false
+  },
+  "pid_ambiguous": false,
+  "pid_reused_or_lost": false,
+  "pids_capped": false,
+  "target_root_pids": [
+    19756
+  ],
+  "target_firefox_pids": [
+    8516,
+    13304,
+    19756,
+    21424,
+    21724,
+    21968,
+    22168,
+    22516
+  ],
+  "precondition": {
+    "enforced": true,
+    "checked": true,
+    "passed": false,
+    "reasons": "NOT_FOREGROUND"
+  },
+  "observer_summary": {
+    "sample_interval_ms": 500,
+    "max_samples": 600,
+    "max_windows": 32,
+    "during_probe_sample_count": 0,
+    "valid_summary_during_sample_count": 0,
+    "excluded_missing_summary_sample_count": 0,
+    "missing_target_summary_count": 0,
+    "during_probe_capped": false,
+    "observer_error_count": 0,
+    "incomplete_sample_count": 0,
+    "any_foreground_false_during_probe": "unknown",
+    "any_occluder_during_probe": "unknown",
+    "any_dwm_cloaked_during_probe": "unknown",
+    "any_iconic_during_probe": "unknown",
+    "any_zero_visible_hwnd_during_probe": "unknown",
+    "any_input_desktop_inaccessible": false,
+    "any_input_desktop_unknown": false
+  },
+  "observer_samples": {
+    "precondition": {
+      "ok": true,
+      "error": null,
+      "data_complete": true,
+      "incomplete_reasons": [],
+      "snapshot_stable": true,
+      "stage": "after_open",
+      "timestamp_utc": "2026-12-01T01:17:15.0305303+07:00",
+      "self_test": false,
+      "z_order_source": "win32_gettopwindow_gw_hwndnext",
+      "occlusion_geometry_mode": "window_rect_bounding_box",
+      "enum_windows_desktop_match_verified": false,
+      "target_pid_count": 8,
+      "input_desktop_accessible": true,
+      "input_desktop_status": "accessible",
+      "screen_locked_suspected": false,
+      "monitor_count": 1,
+      "foreground_is_null": false,
+      "foreground_in_target_tree": false,
+      "hwnd_count": 8,
+      "visible_hwnd_count": 1,
+      "ws_visible_hwnd_count": 1,
+      "effectively_shown_hwnd_count": 1,
+      "windows_returned": 8,
+      "windows_truncated": false,
+      "enum_capped": false,
+      "callback_exceptions": 0,
+      "pid_read_errors": 0,
+      "non_target_dwm_errors": 0,
+      "non_target_rect_errors": 0,
+      "target_dwm_errors": 0,
+      "target_rect_errors": 0,
+      "target_summary": {
+        "scope": "all_target_windows_before_truncation",
+        "hwnd_count": 8,
+        "ws_visible_hwnd_count": 1,
+        "effectively_shown_hwnd_count": 1,
+        "foreground_in_target_tree": false,
+        "any_occluder": false,
+        "any_dwm_cloaked": false,
+        "any_iconic": false,
+        "any_zero_visible_hwnd": false
+      },
+      "windows": [
+        {
+          "hwnd": "0x00520878",
+          "pid": 8516,
+          "z_order_index": 50,
+          "visible": true,
+          "ws_visible": true,
+          "effectively_shown": true,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 4,
+            "top": 4,
+            "right": 1300,
+            "bottom": 940,
+            "width": 1296,
+            "height": 936
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": true,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": {
+              "left": 4,
+              "top": 4,
+              "right": 1300,
+              "bottom": 940
+            },
+            "intersection_area": 1213056,
+            "intersection_ratio": 1.0,
+            "work_intersection_area": 1213056,
+            "work_intersection_ratio": 1.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x00BD0BBE",
+          "pid": 21424,
+          "z_order_index": 44,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": false,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": null,
+            "intersection_area": 0,
+            "intersection_ratio": 0.0,
+            "work_intersection_area": 0,
+            "work_intersection_ratio": 0.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x00180E94",
+          "pid": 21424,
+          "z_order_index": 45,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 1,
+            "bottom": 1,
+            "width": 1,
+            "height": 1
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": true,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1,
+              "bottom": 1
+            },
+            "intersection_area": 1,
+            "intersection_ratio": 1.0,
+            "work_intersection_area": 1,
+            "work_intersection_ratio": 1.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x001A0E90",
+          "pid": 8516,
+          "z_order_index": 46,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": false,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": null,
+            "intersection_area": 0,
+            "intersection_ratio": 0.0,
+            "work_intersection_area": 0,
+            "work_intersection_ratio": 0.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x000D0DFC",
+          "pid": 8516,
+          "z_order_index": 47,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": false,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": null,
+            "intersection_area": 0,
+            "intersection_ratio": 0.0,
+            "work_intersection_area": 0,
+            "work_intersection_ratio": 0.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x001B0900",
+          "pid": 8516,
+          "z_order_index": 48,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 136,
+            "bottom": 39,
+            "width": 136,
+            "height": 39
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": true,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 136,
+              "bottom": 39
+            },
+            "intersection_area": 5304,
+            "intersection_ratio": 1.0,
+            "work_intersection_area": 5304,
+            "work_intersection_ratio": 1.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x003E073C",
+          "pid": 8516,
+          "z_order_index": 49,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 136,
+            "bottom": 39,
+            "width": 136,
+            "height": 39
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": true,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 136,
+              "bottom": 39
+            },
+            "intersection_area": 5304,
+            "intersection_ratio": 1.0,
+            "work_intersection_area": 5304,
+            "work_intersection_ratio": 1.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        },
+        {
+          "hwnd": "0x002B0AB2",
+          "pid": 8516,
+          "z_order_index": 51,
+          "visible": false,
+          "ws_visible": false,
+          "effectively_shown": false,
+          "iconic": false,
+          "zoomed": false,
+          "dwm_cloaked": false,
+          "dwm_cloaked_flags": 0,
+          "dwm_attr_ok": true,
+          "is_foreground": false,
+          "rect": {
+            "left": 0,
+            "top": 0,
+            "right": 136,
+            "bottom": 39,
+            "width": 136,
+            "height": 39
+          },
+          "monitor_intersection": {
+            "has_monitor": true,
+            "intersects": true,
+            "monitor_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1080
+            },
+            "work_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 1920,
+              "bottom": 1032
+            },
+            "intersection_rect": {
+              "left": 0,
+              "top": 0,
+              "right": 136,
+              "bottom": 39
+            },
+            "intersection_area": 5304,
+            "intersection_ratio": 1.0,
+            "work_intersection_area": 5304,
+            "work_intersection_ratio": 1.0
+          },
+          "occluding_window_count": 0,
+          "occluding_total_intersecting_area": 0,
+          "occluding_union_area": 0,
+          "occluding_coverage_ratio": 0.0,
+          "occluder_union_capped": false
+        }
+      ]
+    },
+    "during_run_count": 0,
+    "during_run_capped": false,
+    "during_run": [],
+    "after_run": null,
+    "boundary_or_post_exit_samples": []
+  },
+  "timeouts": {
+    "sample_interval_ms": 500,
+    "max_samples": 600,
+    "max_windows": 32,
+    "open_timeout_sec": 60,
+    "driver_timeout_sec": 300,
+    "close_timeout_sec": 30,
+    "observer_timeout_ms": 2000,
+    "process_query_timeout_ms": 5000
+  }
+}
