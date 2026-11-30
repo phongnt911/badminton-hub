@@ -184,14 +184,14 @@ Không chạy SQL legacy 05/06 như migration mới, không gộp dữ liệu th
 
 Vai trò: DeepSeek/Antigravity = người triển khai. Codex (GPT-6.1 Sol) = người review độc lập.
 
-Cấu hình hiện hành từ 30/11/2026 (điều phối Claude Code): AGY `agy --model gemini-4-hydrogen-xhigh --effort xhigh --print-timeout 0` (lựa chọn của chủ dự án). Codex review `codex exec -m gpt-6.2-sol -c 'model_reasoning_effort="xhigh"'`; không dùng mặc định vì model mặc định chạy effort thấp/none. Đặt theo từng lệnh, không sửa cấu hình global.
+Cấu hình hiện hành từ 30/11/2026 (điều phối Claude Code): AGY `agy --model gemini-4-hydrogen-xhigh --effort xhigh --print-timeout 0` (lựa chọn của chủ dự án). Codex review `codex exec -m gpt-6.2-sol -c 'model_reasoning_effort="xhigh"'`; không dùng mặc định vì model mặc định chạy effort thấp/none. Đặt theo từng lệnh, không sửa cấu hình global. Từ 01/12/2026: AGY sửa tối đa 2 vòng mỗi gói (thay giới hạn 3 vòng trong ủy quyền 10/11 và các kế hoạch cũ).
 
 - Người triển khai KHÔNG tự ghi "Done". Chỉ ghi "Chờ review" kèm lệnh đã chạy và bằng chứng. Chỉ người review ghi kết luận Đạt/Chưa đạt.
 - Mỗi lần bàn giao phải gửi kèm prompt reviewer trực tiếp trong chat (không tạo file prompt riêng). Prompt ghi base/tested SHA, docs SHA nếu khác, phạm vi, rủi ro cần kiểm, lệnh reviewer phải tự chạy, đường dẫn báo cáo và mẫu phát hiện P0/P1/P2/NOT RUN.
 - Mỗi ticket chia phần nhỏ (A: DB/RPC, B: model/repository/provider, C: UI), mỗi phần một nhánh `feat/bh05a-...`, commit riêng.
 - Trước khi gửi review phải xanh: `flutter analyze`, `flutter test`, và runner DB của ticket (nếu có đổi DB).
 - Review nằm ở `docs/reviews/<ticket>/review_<sha>.md`, mỗi phát hiện ghi: file:dòng, mức P0/P1/P2, cách sửa.
-- Sửa theo review: viết test tái hiện lỗi trước, sửa toàn bộ phát hiện P0/P1/P2 được nêu (kể cả P2), tối đa 3 vòng. Còn lỗi sau 3 vòng thì dừng và báo chủ dự án.
+- Sửa theo review: viết test tái hiện lỗi trước, sửa toàn bộ phát hiện P0/P1/P2 được nêu (kể cả P2), tối đa 2 vòng (chủ dự án đổi từ 3 xuống 2 ngày 01/12/2026). Còn lỗi sau 2 vòng thì dừng và báo chủ dự án; ủy quyền hiện hành cho Codex trực tiếp sửa phát hiện còn lại sau giới hạn vòng vẫn áp dụng.
 - Người review không viết lại code, trừ khi chủ dự án giao rõ.
 
 Vai trò làm việc: xem docs/ai/IMPLEMENTER.md (người triển khai) và docs/ai/REVIEWER.md (người review). Chỉ làm đúng vai trò được giao trong yêu cầu.
