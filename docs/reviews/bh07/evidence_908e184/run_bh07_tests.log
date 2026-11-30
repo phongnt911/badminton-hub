@@ -1,0 +1,32 @@
+Khởi tạo cơ sở dữ liệu kiểm thử BH-07: bh07_clean_20261130121912 và bh07_legacy_20261130121912...
+Chuỗi migrations đã áp dụng thành công trên cả CLEAN và LEGACY.
+PASS: [clean] ACL: anon không EXECUTE list_session_history/get_session_summary; thiếu sub ⇒ UNAUTHENTICATED
+PASS: [clean] Complete: anon/không đăng nhập/người ngoài/người chơi/treasurer/host CLB khác bị chặn; cohost buổi được phép
+PASS: [clean] Complete: chưa chốt ⇒ BILLING_NOT_FINALIZED, stale ⇒ BILLING_STALE (rollback, không audit); free current được phép
+PASS: [clean] Complete: còn nợ vẫn complete; công nợ/revision giữ nguyên sau complete
+PASS: [clean] Complete: replay cùng key một kết quả/một audit; payload khác ⇒ IDEMPOTENCY_CONFLICT; version cũ ⇒ VERSION_CONFLICT
+PASS: [clean] Sau complete: submit→confirm, cash, reject, reverse hoạt động; chặn thu dư/đảo hai lần; lịch sử payment/ledger giữ nguyên
+PASS: [clean] Sau complete: chi phí/điểm danh bị chặn, billing giữ current (không stale giả)
+PASS: [clean] Tổng kết: host/treasurer/finance staff thấy tiền từng người; cohost/người chơi không; member/ngoài/host CLB khác FORBIDDEN
+PASS: [clean] Tổng kết/lịch sử không trả contact, số tài khoản hoặc receiver snapshot
+PASS: [clean] Tổng kết: chia 100k/3 không lệch đồng; outstanding khớp get_session_finance dù trang finance limit 1
+PASS: [clean] Lịch sử: host/treasurer/người chơi đúng phạm vi; member/ngoài/host CLB khác không thấy; lọc CLB; draft chỉ quản lý
+PASS: [clean] Lịch sử: cursor không trùng/thiếu, history giảm dần, upcoming tăng dần, kẹp limit, empty và input sai
+PASS: [legacy] ACL: anon không EXECUTE list_session_history/get_session_summary; thiếu sub ⇒ UNAUTHENTICATED
+PASS: [legacy] Complete: anon/không đăng nhập/người ngoài/người chơi/treasurer/host CLB khác bị chặn; cohost buổi được phép
+PASS: [legacy] Complete: chưa chốt ⇒ BILLING_NOT_FINALIZED, stale ⇒ BILLING_STALE (rollback, không audit); free current được phép
+PASS: [legacy] Complete: còn nợ vẫn complete; công nợ/revision giữ nguyên sau complete
+PASS: [legacy] Complete: replay cùng key một kết quả/một audit; payload khác ⇒ IDEMPOTENCY_CONFLICT; version cũ ⇒ VERSION_CONFLICT
+PASS: [legacy] Sau complete: submit→confirm, cash, reject, reverse hoạt động; chặn thu dư/đảo hai lần; lịch sử payment/ledger giữ nguyên
+PASS: [legacy] Sau complete: chi phí/điểm danh bị chặn, billing giữ current (không stale giả)
+PASS: [legacy] Tổng kết: host/treasurer/finance staff thấy tiền từng người; cohost/người chơi không; member/ngoài/host CLB khác FORBIDDEN
+PASS: [legacy] Tổng kết/lịch sử không trả contact, số tài khoản hoặc receiver snapshot
+PASS: [legacy] Tổng kết: chia 100k/3 không lệch đồng; outstanding khớp get_session_finance dù trang finance limit 1
+PASS: [legacy] Lịch sử: host/treasurer/người chơi đúng phạm vi; member/ngoài/host CLB khác không thấy; lọc CLB; draft chỉ quản lý
+PASS: [legacy] Lịch sử: cursor không trùng/thiếu, history giảm dần, upcoming tăng dần, kẹp limit, empty và input sai
+PASS: [legacy] Nâng cấp: RPC lịch sử chạy trên DB có dữ liệu demo cũ
+
+==========================================
+KẾT QUẢ KIỂM THỬ BH-07A: TỔNG 25 | PASS 25 | FAIL 0
+==========================================
+Results file: /home/user/badminton-hub/docs/reviews/bh07/bh07_test_results_20261130121912.json

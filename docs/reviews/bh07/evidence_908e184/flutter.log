@@ -1,0 +1,202 @@
+   Woah! You appear to be trying to run flutter as root.
+   We strongly recommend running the flutter tool without superuser privileges.
+  /
+📎
+00:00 +0: loading /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart
+00:00 +0: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) (setUpAll)
+00:00 +0: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Chứa đầy đủ 21 bảng theo đặc tả docs/03_DATABASE.md
+00:00 +1: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Kích hoạt Row Level Security (RLS) trên toàn bộ các bảng nghiệp vụ
+00:00 +2: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Thu hồi quyền ghi trực tiếp từ anon và authenticated
+00:00 +3: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Định nghĩa đầy đủ các Security Views & Projections với security_invoker = true
+00:00 +4: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Định nghĩa đầy đủ các Security Helper Functions tránh đệ quy RLS
+00:00 +5: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Định nghĩa hợp đồng Idempotency và Audit Trail
+00:00 +6: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Định nghĩa RPC public / private whitelist đọc dữ liệu
+00:00 +7: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Bảo vệ tính tương thích và chuyển đổi dữ liệu không làm mất dữ liệu cũ
+00:00 +8: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Chứa các ràng buộc (Constraints) quan trọng theo ADR-02, ADR-08, ADR-09
+00:00 +9: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Đảm bảo khắc phục đầy đủ các phát hiện review F1–F7 (Security & Compatibility)
+00:00 +10: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) Đảm bảo khắc phục đầy đủ các phát hiện review H1–H3 (Finance Roster, Snapshot Protection, Legacy Sync)
+00:00 +11: /home/user/badminton-hub/test/schema/schema_v1_1_migration_test.dart: Kiểm thử cấu trúc Schema Migration v1.1 (BH-02) (tearDownAll)
+00:01 +11: /home/user/badminton-hub/test/providers/club_session_retry_test.dart: logout clears cached list and ignores previous-session list response
+00:01 +12: /home/user/badminton-hub/test/providers/club_session_retry_test.dart: logout clears contacts and ignores late bank response
+00:01 +13: /home/user/badminton-hub/test/providers/club_session_retry_test.dart: timeout retry reuses UUID; next successful intent has a new UUID
+00:01 +14: /home/user/badminton-hub/test/providers/club_session_retry_test.dart: changed form payload after timeout creates a new request key
+00:01 +15: /home/user/badminton-hub/test/providers/club_session_retry_test.dart: late mutation from logged-out user cannot refresh private data
+00:01 +16: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests Trạng thái khởi tạo chính xác
+00:01 +17: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests login thành công cập nhật user và successMessage
+00:01 +18: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests login thất bại lưu errorMessage và trả về false
+00:01 +19: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests chống bấm trùng nút login khi đang submitting
+00:01 +20: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests signUp chưa confirm không tạo phiên đăng nhập
+00:01 +21: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests signup with session authenticates
+00:01 +22: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests resetPassword thành công cập nhật successMessage
+00:01 +23: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests updatePassword thành công cập nhật successMessage
+00:01 +24: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests logout đặt lại currentUser về null
+00:01 +25: /home/user/badminton-hub/test/providers/auth_provider_test.dart: AuthProvider Tests authStateChanges tự động cập nhật session user
+00:01 +26: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider List State Tests initial state is empty and not loading
+00:01 +27: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider List State Tests fetchClubs success updates clubs list
+00:01 +28: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider List State Tests fetchClubs failure sets error message
+00:01 +29: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Detail & Switch Club Tests switching club clears previous private data immediately to prevent data leakage
+00:01 +30: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Detail & Switch Club Tests clearAll clears list and detail state completely
+00:01 +31: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Mutation & Submitting Guard Tests createClub blocks concurrent submissions and updates clubs
+00:01 +32: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Mutation & Submitting Guard Tests createClub failure records submit error message
+00:01 +33: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Scoped Roster Tests (BH-05C) fetchClubRoster tải roster theo clubId và bật/tắt loading
+00:01 +34: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Scoped Roster Tests (BH-05C) fetchClubRoster lỗi ghi error và thử lại phục hồi
+00:01 +35: /home/user/badminton-hub/test/providers/club_provider_test.dart: ClubProvider Scoped Roster Tests (BH-05C) đổi CLB xoá roster ngay và bỏ phản hồi đến trễ của CLB cũ
+00:01 +36: /home/user/badminton-hub/test/providers/finance_provider_test.dart: khởi tạo rỗng và không loading
+00:02 +37: /home/user/badminton-hub/test/providers/finance_provider_test.dart: lỗi đọc tài chính giữ số cũ, KHÔNG hạ công nợ về 0
+00:02 +38: /home/user/badminton-hub/test/providers/finance_provider_test.dart: lỗi đọc sổ quỹ giữ số dư cũ, không hạ về 0
+00:02 +39: /home/user/badminton-hub/test/providers/finance_provider_test.dart: loadMoreLedger nối trang đầy bằng offset đã có, không nhân đôi
+00:02 +40: /home/user/badminton-hub/test/providers/finance_provider_test.dart: đổi CLB xoá dữ liệu CLB cũ và tải lại từ đầu
+00:02 +41: /home/user/badminton-hub/test/providers/finance_provider_test.dart: đổi user/đăng xuất dọn state riêng tư
+00:02 +42: /home/user/badminton-hub/test/providers/finance_provider_test.dart: đổi buổi loại bỏ phản hồi trễ của buổi cũ
+00:02 +43: /home/user/badminton-hub/test/providers/finance_provider_test.dart: postExpense giữ request_id khi lỗi, xoay key sau thành công
+00:02 +44: /home/user/badminton-hub/test/providers/finance_provider_test.dart: finalizeCharges gửi đúng version + billing_input_version
+00:02 +45: /home/user/badminton-hub/test/providers/finance_provider_test.dart: submitPayment stale giữ nguyên lỗi domain, không coi đã thu
+00:02 +46: /home/user/badminton-hub/test/providers/finance_provider_test.dart: trùng khoá idempotency hiển thị tiếng Việt
+00:02 +47: /home/user/badminton-hub/test/providers/finance_provider_test.dart: chặn double-submit khi đang gửi
+00:02 +48: /home/user/badminton-hub/test/providers/finance_provider_test.dart: mutation thành công khi làm mới lỗi (không báo thất bại theo refresh)
+00:02 +49: /home/user/badminton-hub/test/providers/finance_provider_test.dart: reject/reverse gửi đúng lý do
+00:02 +50: /home/user/badminton-hub/test/providers/finance_provider_test.dart: postManualClubTransaction làm mới sổ quỹ đang mở
+00:02 +51: /home/user/badminton-hub/test/providers/finance_provider_test.dart: completeSession trả buổi đã kết thúc
+00:02 +52: /home/user/badminton-hub/test/providers/finance_provider_test.dart: fetchPaymentInstructions giữ lỗi chưa chốt phí, không thành đã trả
+00:02 +53: /home/user/badminton-hub/test/providers/finance_provider_test.dart: B1: BILLING_STALE vô hiệu cache hướng dẫn thanh toán đang current
+00:02 +54: /home/user/badminton-hub/test/providers/finance_provider_test.dart: B2: trang cuối ngắn phải kết thúc phân trang ledger
+00:02 +55: /home/user/badminton-hub/test/providers/finance_provider_test.dart: B2: sổ quỹ đã hết thì loadMore không phát RPC
+00:02 +56: /home/user/badminton-hub/test/providers/finance_provider_test.dart: B2-R1: loadMore bị bỏ qua không được huỷ refresh đang bay
+00:02 +57: /home/user/badminton-hub/test/providers/session_provider_test.dart: (setUpAll)
+00:02 +57: /home/user/badminton-hub/test/providers/session_provider_test.dart: khởi tạo rỗng và không loading
+00:02 +58: /home/user/badminton-hub/test/providers/session_provider_test.dart: fetchPublicSessions truyền bộ lọc và lưu kết quả
+00:02 +59: /home/user/badminton-hub/test/providers/session_provider_test.dart: lỗi domain được ánh xạ sang tiếng Việt, không lộ chi tiết DB
+00:02 +60: /home/user/badminton-hub/test/providers/session_provider_test.dart: fetchMySessions lỗi rồi retry phục hồi
+00:02 +61: /home/user/badminton-hub/test/providers/session_provider_test.dart: fetchSessionDetail tải người đăng ký khi có quyền quản lý
+00:02 +62: /home/user/badminton-hub/test/providers/session_provider_test.dart: fetchSessionDetail KHÔNG tải người đăng ký khi là khách/không quản lý
+00:02 +63: /home/user/badminton-hub/test/providers/session_provider_test.dart: createSession lỗi rồi retry dùng lại cùng request_id; đổi payload tạo khoá mới
+00:02 +64: /home/user/badminton-hub/test/providers/session_provider_test.dart: publishSession gửi action publish và làm mới danh sách
+00:02 +65: /home/user/badminton-hub/test/providers/session_provider_test.dart: đổi người dùng/đăng xuất xoá state riêng tư
+00:02 +66: /home/user/badminton-hub/test/providers/session_provider_test.dart: requestJoinSession gửi request_id, làm mới chi tiết và trả true
+00:02 +67: /home/user/badminton-hub/test/providers/session_provider_test.dart: requestJoinSession lỗi giữ nguyên request_id khi retry, xoay key sau thành công
+00:02 +68: /home/user/badminton-hub/test/providers/session_provider_test.dart: chặn double-submit khi đang gửi
+00:02 +69: /home/user/badminton-hub/test/providers/session_provider_test.dart: buổi waitlisted tải lời mời của tôi
+00:02 +70: /home/user/badminton-hub/test/providers/session_provider_test.dart: accept/cancel/decide/attendance/add/invite/revoke gọi repository đúng
+00:02 +71: /home/user/badminton-hub/test/providers/session_provider_test.dart: phản hồi chi tiết đến muộn của phiên cũ không lộ state
+00:02 +72: /home/user/badminton-hub/test/providers/session_provider_test.dart: đăng xuất xoá lời mời đang chờ
+00:02 +73: /home/user/badminton-hub/test/providers/session_provider_test.dart: B1 lời mời: tải lỗi phải lộ error, không bị coi là rỗng
+00:02 +74: /home/user/badminton-hub/test/providers/session_provider_test.dart: B1 lời mời: bật loading trong khi đang tải
+00:02 +75: /home/user/badminton-hub/test/providers/session_provider_test.dart: B1 lời mời: response null hợp lệ là rỗng, không phải lỗi
+00:02 +76: /home/user/badminton-hub/test/providers/session_provider_test.dart: B1 lời mời: retry sau lỗi phục hồi và nhận lời mời
+00:02 +77: /home/user/badminton-hub/test/providers/session_provider_test.dart: B2 lời mời: làm mới sang confirmed thì xoá lời mời cũ
+00:02 +78: /home/user/badminton-hub/test/providers/session_provider_test.dart: B2 lời mời: làm mới khi không còn đăng ký thì xoá lời mời cũ
+00:02 +79: /home/user/badminton-hub/test/providers/session_provider_test.dart: B2 lời mời: phản hồi đến trễ không khôi phục state đã xoá
+00:02 +80: /home/user/badminton-hub/test/providers/session_provider_test.dart: (tearDownAll)
+00:03 +80: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +81: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +82: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +83: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +84: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +85: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +86: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +87: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +88: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +89: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +90: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +91: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +92: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +93: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +94: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +95: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:03 +96: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +97: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +98: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +99: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +100: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +101: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +102: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +103: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +104: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +105: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +106: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +107: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +108: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +109: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +110: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +111: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +112: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: manager: chot phi -> thu tien mat -> confirm qua provider that
+00:04 +113: /home/user/badminton-hub/test/integration/bh06_finance_flow_test.dart: player: huong dan/QR + gui chuyen khoan qua provider that
+00:05 +114: /home/user/badminton-hub/test/widget_test.dart: App loads correctly smoke test
+00:05 +115: /home/user/badminton-hub/test/widget_test.dart: App loads correctly smoke test
+00:05 +116: /home/user/badminton-hub/test/core/app_routes_test.dart: share link contains configured origin and round trips
+00:05 +117: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse chấp nhận path nội bộ /sessions/:id
+00:05 +118: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse chấp nhận URL tuyệt đối với host trong allowlist
+00:05 +119: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse chuẩn hoá UUID về chữ thường
+00:05 +120: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse từ chối host lạ
+00:05 +121: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse từ chối scheme lạ
+00:05 +122: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse từ chối path không nằm trong allowlist
+00:05 +123: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse từ chối id không phải UUID
+00:05 +124: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse từ chối query chưa định nghĩa (không nhận token lạ)
+00:05 +125: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse chấp nhận query đã định nghĩa
+00:05 +126: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse hỗ trợ /clubs/:id
+00:05 +127: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes.parse trả null cho chuỗi rỗng/null
+00:05 +128: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes helpers sessionPath và clubPath
+00:05 +129: /home/user/badminton-hub/test/core/app_routes_test.dart: AppRoutes helpers isSafeReturnRoute chỉ nhận route nội bộ hợp lệ
+00:06 +130: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: (setUpAll)
+00:06 +130: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: application opens initial session URL and returns after login
+00:07 +131: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: application opens initial session URL and returns after login
+00:08 +132: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: failed role change keeps dialog open
+00:08 +133: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: failed role change keeps dialog open
+00:08 +134: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: guest mở link công khai, được mời đăng nhập và giữ đúng route quay lại
+00:08 +135: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: guest mở link công khai, được mời đăng nhập và giữ đúng route quay lại
+00:08 +136: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubsScreen Widget Tests displays clubs with role badges and privacy-aware balance
+00:08 +137: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: host thấy nút Công bố cho bản nháp và gọi publish
+00:08 +138: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubsScreen Widget Tests create club dialog does NOT ask for phone or bank account
+00:08 +139: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubsScreen Widget Tests create club dialog does NOT ask for phone or bank account
+00:08 +140: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubsScreen Widget Tests create club dialog does NOT ask for phone or bank account
+00:08 +141: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: player chưa đăng ký bấm Đăng ký tham gia gọi requestJoinSession
+00:08 +142: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubDetailScreen Widget Tests shows tabs and opens the club fund screen from balance actions
+00:08 +143: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubDetailScreen Widget Tests shows tabs and opens the club fund screen from balance actions
+00:09 +144: /home/user/badminton-hub/test/screens/clubs_screen_test.dart: ClubDetailScreen Widget Tests shows tabs and opens the club fund screen from balance actions
+00:09 +145: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: host duyệt pending gọi decide_registration
+00:09 +146: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: lỗi mutation đăng ký hiển thị thông điệp và cho phép thử lại
+00:09 +147: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: C1 lỗi tải lời mời hiển thị lỗi và cho thử lại
+00:09 +148: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: C1 đang tải lời mời có chỉ báo, chưa cho chấp nhận
+00:09 +149: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: C2 buổi đầy vẫn cho đăng ký; lỗi hiển thị và thử lại được
+00:09 +150: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: (setUpAll)
+00:09 +150: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: C3 dialog thêm người tải roster CLB của buổi chưa mở màn CLB
+00:10 +151: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:10 +152: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:10 +153: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:10 +154: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:10 +155: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:11 +156: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:11 +157: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: hiện trạng thái phí và chốt phí gửi đúng version
+00:11 +158: /home/user/badminton-hub/test/screens/session_detail_screen_test.dart: I2 buổi đã huỷ thì không có nút đăng ký lại
+00:11 +159: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: stale: chặn thu mới nhưng vẫn cho từ chối/hoàn tác
+00:11 +160: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: stale: chặn thu mới nhưng vẫn cho từ chối/hoàn tác
+00:11 +161: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: stale: chặn thu mới nhưng vẫn cho từ chối/hoàn tác
+00:11 +162: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: người chơi: không thấy thao tác finance, gửi đúng registration ID và reference do RPC sinh
+00:11 +163: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C2: gửi lại sau từ chối dùng request ID mới và reference RPC sinh
+00:11 +164: /home/user/badminton-hub/test/screens/sessions_screen_test.dart: guest thấy ghi chú khách, không có nút tạo buổi
+00:12 +165: /home/user/badminton-hub/test/screens/sessions_screen_test.dart: guest thấy ghi chú khách, không có nút tạo buổi
+00:12 +166: /home/user/badminton-hub/test/screens/sessions_screen_test.dart: guest thấy ghi chú khách, không có nút tạo buổi
+00:12 +167: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: không suy khoản nợ từ một trang payment thiếu lịch sử
+00:12 +168: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: không suy khoản nợ từ một trang payment thiếu lịch sử
+00:13 +169: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: prefill thu tiền mặt lấy outstanding từ RPC
+00:13 +170: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: prefill thu tiền mặt lấy outstanding từ RPC
+00:14 +171: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: prefill thu tiền mặt lấy outstanding từ RPC
+00:14 +172: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C3: prefill thu tiền mặt lấy outstanding từ RPC
+00:14 +173: /home/user/badminton-hub/test/screens/public_read_test.dart: Public Read & Auth Guard Tests AuthGuard cho phép truy cập nội dung khi đã đăng nhập
+00:14 +174: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: người chơi: chưa chốt phí thì không có QR
+00:14 +175: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: lỗi đọc hiện Thử lại và tải lại, không hạ số về 0
+00:14 +176: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: manager: đang tải thì hiện vòng xoay
+00:14 +177: /home/user/badminton-hub/test/screens/session_finance_screen_test.dart: C4: mọi loại chi phí gửi category RPC hỗ trợ; Nước ghi thành other
+00:15 +178: /home/user/badminton-hub/test/screens/auth_screen_test.dart: login callback returns to previous route
+00:15 +179: /home/user/badminton-hub/test/screens/auth_screen_test.dart: login callback returns to previous route
+00:15 +180: /home/user/badminton-hub/test/screens/auth_screen_test.dart: AuthScreen Widget Tests Hiển thị tab Đăng Nhập mặc định với các trường nhập liệu
+00:16 +181: /home/user/badminton-hub/test/screens/auth_screen_test.dart: AuthScreen Widget Tests Chuyển tab sang Đăng Ký hiển thị các trường đăng ký
+00:16 +182: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: chủ nhiệm thấy số dư, giao dịch và nạp thêm trang
+00:16 +183: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: chủ nhiệm thấy số dư, giao dịch và nạp thêm trang
+00:16 +184: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: chủ nhiệm thấy số dư, giao dịch và nạp thêm trang
+00:17 +185: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: không phải chủ nhiệm/thủ quỹ: bị chặn, không gọi sổ quỹ
+00:17 +186: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: lỗi đọc sổ quỹ hiện Thử lại và tải lại
+00:17 +187: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: ghi thu thủ công gửi đúng hướng và số tiền
+00:17 +188: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: hoàn tác bút toán thủ công gửi kèm lý do
+00:17 +189: /home/user/badminton-hub/test/screens/club_fund_screen_test.dart: đang tải sổ quỹ thì hiện vòng xoay
+00:18 +190: All tests passed!
