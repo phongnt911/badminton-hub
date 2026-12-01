@@ -1,6 +1,6 @@
 # Review độc lập ghi nhận Firefox lifecycle hai pha `pref_off` trên máy mới — 01/12/2026
 
-**Vòng 3 tại `a06897e` — Chưa đạt trong phạm vi ghi nhận mục 7–8.** PO1 đã đóng. PO2 còn mở ở mức P2. Receipt r2/r3 ghi PASS local, exit 0.
+**Vòng 4 tại `6723411` — Đạt trong phạm vi ghi nhận mục 7–8.** PO1 và PO2 đã đóng, còn mở 0 phát hiện. Receipt r2/r3 ghi PASS local, exit 0.
 
 ## Phạm vi và SHA
 
@@ -98,3 +98,20 @@ Không có nhận định mới vượt bằng chứng trong phần sửa. Giớ
 - Chưa đọc pref có hiệu lực trong Firefox, chạy đối chứng mặc định khi bị che trên máy mới, đo che giữa các mẫu, xác định trực tiếp PID của cửa sổ che hoặc xác minh `Stop-Process` thực sự được gọi ở r3. Các giới hạn NOT RUN khác của vòng 1 tiếp tục áp dụng.
 
 **Chưa đạt trong phạm vi ghi nhận mục 7–8 tại `a06897e` — còn mở 1 phát hiện (0 P0, 0 P1, 1 P2).**
+
+## Vòng 4 (6723411)
+
+| Lệnh hoặc phép kiểm tự chạy | Kết quả |
+|---|---|
+| `git status --short --branch`, `git rev-parse --short HEAD`, `git diff --name-status a06897e 6723411`, `git diff a06897e 6723411 -- docs/reviews/bh07/machine_handoff_20261201.md` và `git diff --check` cho cùng delta bàn giao | HEAD `6723411` trên `feat/bh07-completion-local`. Delta bàn giao sửa câu tóm tắt mục 8 và cập nhật trạng thái review ở mục 7–8. `diff --check` exit 0. |
+| `python -I -c` đọc hai `guarded-receipt.json` và đối chiếu verdict, số mẫu, thời điểm và độ che hình học | r2 và r3 đều ghi `pref_off`, PASS, exit 0. Mỗi receipt có 33 mẫu với 33 dấu thời gian riêng biệt. Cả 33 mẫu r3 đều ghi một cửa sổ Firefox đang hiển thị có độ che hình học 1.0 bởi đúng một cửa sổ khác. |
+
+### Trạng thái PO2
+
+**Đã đóng (P2).** Câu tóm tắt mục 8 ghi một lượt lifecycle hai pha `pref_off` PASS và giới hạn độ che hình học 1.0 ở 33 thời điểm lấy mẫu. Khoảng giữa các mẫu chưa được đo. Câu mở mục và mô tả điều kiện dừng occluder đã được xác minh ở vòng 3. [Câu tóm tắt mục 8](machine_handoff_20261201.md#L87)
+
+### Phát hiện mới
+
+Không phát hiện nhận định mới vượt bằng chứng. Hai cập nhật về trạng thái review phản ánh việc Codex đã đối chiếu hồ sơ mục 7–8. Runtime do điều phối viên thực hiện. QA runtime độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa thực hiện. [Mục 7–8](machine_handoff_20261201.md#L75)
+
+**Đạt trong phạm vi ghi nhận mục 7–8 tại `6723411` — còn mở 0 phát hiện (0 P0, 0 P1, 0 P2).**
