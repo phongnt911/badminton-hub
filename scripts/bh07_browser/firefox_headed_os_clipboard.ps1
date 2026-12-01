@@ -21,8 +21,21 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:GuardErrorCode = 'GUARD_UNEXPECTED_ERROR'
 $script:GuardErrorMsg = 'Guard failed: unexpected error'
+$script:OsClipPrivateLogPolicy = $null
 
 . (Join-Path $PSScriptRoot 'firefox_headed_common.ps1')
+
+function Test-ClipboardModifiedException {
+    param([Exception]$Exception)
+    $cur = $Exception
+    while ($null -ne $cur) {
+        if ($null -ne $cur.Data -and $cur.Data.Contains('ClipboardModified') -and ($cur.Data['ClipboardModified'] -eq $true)) {
+            return $true
+        }
+        $cur = $cur.InnerException
+    }
+    return $false
+}
 
 function Import-OsClipboardHarnessHelpers {
     param(
@@ -78,10 +91,77 @@ function Import-OsClipboardHarnessHelpers {
             }
         }
         foreach ($def in $defs) {
-            $fnText = $def.Extent.Text -replace '^\s*function\s+', 'function script:'
+            if ($def.Name -ceq 'Write-GuardedNormalizedDriverLog') {
+                $fnText = $def.Extent.Text -replace '^\s*function\s+Write-GuardedNormalizedDriverLog', 'function script:Write-GuardedNormalizedDriverLogBase'
+            } else {
+                $fnText = $def.Extent.Text -replace '^\s*function\s+', 'function script:'
+            }
             . ([scriptblock]::Create($fnText))
         }
     }
+}
+
+function Write-GuardedNormalizedDriverLog {
+    param(
+        [string]$LogFilePath,
+        [string]$RawOutput,
+        [bool]$TimedOut,
+        [bool]$Aborted,
+        $ExitCode,
+        [bool]$DriverOk,
+        $DriverError,
+        $DriverResult,
+        [string]$Stage = 'run_code',
+        [string]$Contract = 'guarded_driver_log_v1'
+    )
+    $policy = $script:OsClipPrivateLogPolicy
+    if ($null -ne $policy -and (-not [string]::IsNullOrWhiteSpace($LogFilePath))) {
+        $canonTarget = [System.IO.Path]::GetFullPath([string]$policy.TargetLogFullPath)
+        $canonWrite = [System.IO.Path]::GetFullPath($LogFilePath)
+        if ($canonWrite -ceq $canonTarget) {
+            $rawStr = if ($null -eq $RawOutput) { '' } else { [string]$RawOutput }
+            $rawBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($rawStr)
+            $rawHmac12 = Get-BytesHmac12Hex -Bytes $rawBytes -HmacKey $policy.HmacKey
+            if ([string]::IsNullOrWhiteSpace($rawHmac12)) {
+                throw 'EPHEMERAL_HMAC_KEY_MISSING_FOR_PRIVATE_LOG'
+            }
+            $normStr = $rawStr -replace "`r`n", "`n"
+            $rawLineCount = if ($rawStr.Length -eq 0) { 0 } else { (@($normStr -split "`n")).Count }
+            $logObj = [ordered]@{
+                contract               = $Contract
+                stage                  = $Stage
+                timed_out              = $TimedOut
+                aborted                = $Aborted
+                exit_code              = $ExitCode
+                raw_byte_length        = $rawBytes.Length
+                raw_line_count         = $rawLineCount
+                raw_output_sha256      = $null
+                raw_output_hmac_12     = $rawHmac12
+                raw_output_hash_policy = 'ephemeral_hmac_sha256_unkeyed_omitted'
+                driver_ok              = $DriverOk
+                driver_error           = $DriverError
+                driver_result          = $DriverResult
+            }
+            $logJson = $logObj | ConvertTo-Json -Depth 8
+            Write-Utf8NoBomSafe -FilePath $LogFilePath -Content $logJson
+            $writtenSha = Get-BytesSha256Hex -Bytes ([System.IO.File]::ReadAllBytes($LogFilePath))
+            return [ordered]@{
+                log_sha256        = $writtenSha
+                raw_output_sha256 = $null
+            }
+        }
+    }
+    return (Write-GuardedNormalizedDriverLogBase `
+        -LogFilePath $LogFilePath `
+        -RawOutput $RawOutput `
+        -TimedOut $TimedOut `
+        -Aborted $Aborted `
+        -ExitCode $ExitCode `
+        -DriverOk $DriverOk `
+        -DriverError $DriverError `
+        -DriverResult $DriverResult `
+        -Stage $Stage `
+        -Contract $Contract)
 }
 
 function Initialize-OsClipboardWin32Type {
@@ -109,7 +189,7 @@ namespace Bh07OsClipboard {
         bool IsClipboardFormatAvailable(uint format);
         byte[] ReadUnicodeRawBytes();
         bool CheckUnlockResult(out int err);
-        bool SetUnicodeTextBytes(byte[] utf16WithNul);
+        bool SetUnicodeTextBytes(byte[] utf16WithNul, out int win32Error);
     }
 
     public sealed class ClipboardSnapshot {
@@ -123,8 +203,19 @@ namespace Bh07OsClipboard {
 
     public sealed class SetTextResult {
         public bool ClipboardModified { get; set; }
+        public string HarnessOwnerHwndHex { get; set; }
         public string OwnerHwndHex { get; set; }
         public int OwnerPid { get; set; }
+        public ulong SequenceAfter { get; set; }
+    }
+
+    public sealed class ConditionalClearResult {
+        public string Action { get; set; }
+        public bool ClearedVerified { get; set; }
+        public int ObservedOwnerPid { get; set; }
+        public string ObservedOwnerHwndHex { get; set; }
+        public int FormatCountAfter { get; set; }
+        public bool HasUnicodeAfter { get; set; }
         public ulong SequenceAfter { get; set; }
     }
 
@@ -315,7 +406,8 @@ namespace Bh07OsClipboard {
             return _lastUnlockOk;
         }
 
-        public bool SetUnicodeTextBytes(byte[] utf16WithNul) {
+        public bool SetUnicodeTextBytes(byte[] utf16WithNul, out int win32Error) {
+            win32Error = 0;
             IntPtr hMem = NativeMethods.GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)utf16WithNul.Length);
             if (hMem == IntPtr.Zero) {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "GlobalAlloc failed");
@@ -340,7 +432,9 @@ namespace Bh07OsClipboard {
                         throw new Win32Exception(ulErr, "GlobalUnlock failed after GlobalLock write");
                     }
                 }
+                NativeMethods.SetLastError(0);
                 if (NativeMethods.SetClipboardData(CF_UNICODETEXT, hMem) == IntPtr.Zero) {
+                    win32Error = Marshal.GetLastWin32Error();
                     return false;
                 }
                 ownershipTransferred = true;
@@ -425,12 +519,18 @@ namespace Bh07OsClipboard {
                     if (rawBytes.Length < 2 || (rawBytes.Length % 2) != 0) {
                         throw new InvalidDataException("CF_UNICODETEXT buffer has invalid UTF-16 byte length");
                     }
-                    string rawStr = Encoding.Unicode.GetString(rawBytes);
-                    int nulIdx = rawStr.IndexOf('\0');
-                    if (nulIdx < 0) {
+                    int nulByteOffset = -1;
+                    for (int i = 0; i + 1 < rawBytes.Length; i += 2) {
+                        if (rawBytes[i] == 0 && rawBytes[i + 1] == 0) {
+                            nulByteOffset = i;
+                            break;
+                        }
+                    }
+                    if (nulByteOffset < 0) {
                         throw new InvalidDataException("CF_UNICODETEXT buffer missing NUL terminator");
                     }
-                    decodedText = rawStr.Substring(0, nulIdx);
+                    Encoding strictUtf16Le = new UnicodeEncoding(false, false, true);
+                    decodedText = strictUtf16Le.GetString(rawBytes, 0, nulByteOffset);
                 }
                 uint seqEnd = api.GetClipboardSequenceNumber();
                 if (seqEnd != seqStart) {
@@ -467,8 +567,10 @@ namespace Bh07OsClipboard {
                     throw new Win32Exception(api.LastError(), "EmptyClipboard failed");
                 }
                 clipboardModified = true;
-                if (!api.SetUnicodeTextBytes(utf16)) {
-                    var ex = new Win32Exception(api.LastError(), "SetClipboardData failed");
+                int setErr = 0;
+                if (!api.SetUnicodeTextBytes(utf16, out setErr)) {
+                    if (setErr == 0) setErr = api.LastError();
+                    var ex = new Win32Exception(setErr, "SetClipboardData failed (win32=" + setErr + ")");
                     ex.Data["ClipboardModified"] = true;
                     throw ex;
                 }
@@ -479,6 +581,7 @@ namespace Bh07OsClipboard {
                 }
                 return new SetTextResult {
                     ClipboardModified = true,
+                    HarnessOwnerHwndHex = string.Format("0x{0:X8}", ownerHwnd.ToInt64()),
                     OwnerHwndHex = string.Format("0x{0:X8}", curOwner.ToInt64()),
                     OwnerPid = (int)ownerPid,
                     SequenceAfter = (ulong)api.GetClipboardSequenceNumber()
@@ -493,6 +596,73 @@ namespace Bh07OsClipboard {
                     var cex = new Win32Exception(api.LastError(), "CloseClipboard failed after SetText");
                     cex.Data["ClipboardModified"] = clipboardModified;
                     throw cex;
+                }
+            }
+        }
+
+        public static ConditionalClearResult ClearIfExpectedWithApi(IClipboardWin32Api api, IntPtr ownerHwnd, int harnessPid, int[] allowedFirefoxPids) {
+            if (api == null) throw new ArgumentNullException("api");
+            OpenWithOwnerRetry(api, ownerHwnd, 400);
+            Exception primaryEx = null;
+            try {
+                IntPtr curOwner = api.GetClipboardOwner();
+                uint rawPid = 0;
+                if (curOwner != IntPtr.Zero) {
+                    api.GetWindowThreadProcessId(curOwner, out rawPid);
+                }
+                int obsPid = (int)rawPid;
+                string obsHwndHex = string.Format("0x{0:X8}", curOwner.ToInt64());
+                int fmtCount = api.CountClipboardFormats();
+                if (fmtCount == 0) {
+                    int fmtErr = api.LastError();
+                    if (fmtErr != 0) {
+                        throw new Win32Exception(fmtErr, "CountClipboardFormats failed before Clear");
+                    }
+                }
+                bool hasUni = api.IsClipboardFormatAvailable(CF_UNICODETEXT);
+                bool hasData = (fmtCount > 0 || hasUni);
+                bool pidAllowed = (obsPid == harnessPid) || (obsPid > 0 && allowedFirefoxPids != null && Array.IndexOf(allowedFirefoxPids, obsPid) >= 0);
+
+                if (hasData && !pidAllowed) {
+                    return new ConditionalClearResult {
+                        Action = (obsPid <= 0) ? "skipped_unknown_owner" : "skipped_external_owner",
+                        ClearedVerified = false,
+                        ObservedOwnerPid = obsPid,
+                        ObservedOwnerHwndHex = obsHwndHex,
+                        FormatCountAfter = fmtCount,
+                        HasUnicodeAfter = hasUni,
+                        SequenceAfter = (ulong)api.GetClipboardSequenceNumber()
+                    };
+                }
+
+                if (!api.EmptyClipboard()) {
+                    throw new Win32Exception(api.LastError(), "EmptyClipboard failed during Clear");
+                }
+                int afterFmt = api.CountClipboardFormats();
+                if (afterFmt == 0) {
+                    int afterFmtErr = api.LastError();
+                    if (afterFmtErr != 0) {
+                        throw new Win32Exception(afterFmtErr, "CountClipboardFormats failed after Clear");
+                    }
+                }
+                bool afterUni = api.IsClipboardFormatAvailable(CF_UNICODETEXT);
+                bool verified = (afterFmt == 0 && !afterUni);
+                return new ConditionalClearResult {
+                    Action = verified ? "cleared_and_verified" : "clear_leftover_formats",
+                    ClearedVerified = verified,
+                    ObservedOwnerPid = obsPid,
+                    ObservedOwnerHwndHex = obsHwndHex,
+                    FormatCountAfter = afterFmt,
+                    HasUnicodeAfter = afterUni,
+                    SequenceAfter = (ulong)api.GetClipboardSequenceNumber()
+                };
+            } catch (Exception ex) {
+                primaryEx = ex;
+                throw;
+            } finally {
+                bool closed = api.CloseClipboard();
+                if (!closed && primaryEx == null) {
+                    throw new Win32Exception(api.LastError(), "CloseClipboard failed after ConditionalClear");
                 }
             }
         }
@@ -523,6 +693,10 @@ namespace Bh07OsClipboard {
         public static SetTextResult SetTextWithOwner(IntPtr ownerHwnd, string text) {
             bool modified = false;
             return SetTextWithApi(RealApi, ownerHwnd, text, out modified);
+        }
+
+        public static ConditionalClearResult ClearIfExpectedWithOwner(IntPtr ownerHwnd, int harnessPid, int[] allowedFirefoxPids) {
+            return ClearIfExpectedWithApi(RealApi, ownerHwnd, harnessPid, allowedFirefoxPids);
         }
 
         public static void ClearWithOwner(IntPtr ownerHwnd) {
@@ -569,9 +743,23 @@ function Get-DefaultOsClipboardOps {
             $r = [Bh07OsClipboard.Win32Clipboard]::SetTextWithOwner($hwnd, $Value)
             return [ordered]@{
                 clipboard_modified = [bool]$r.ClipboardModified
+                harness_owner_hwnd = [string]$r.HarnessOwnerHwndHex
                 owner_hwnd         = [string]$r.OwnerHwndHex
                 owner_pid          = [int]$r.OwnerPid
                 sequence           = [uint64]$r.SequenceAfter
+            }
+        }.GetNewClosure()
+        ClearIfExpected = {
+            param([int]$HarnessPid, [int[]]$AllowedPids)
+            $hwnd = & $ensureOwner
+            $cr = [Bh07OsClipboard.Win32Clipboard]::ClearIfExpectedWithOwner($hwnd, $HarnessPid, $AllowedPids)
+            return [ordered]@{
+                action             = [string]$cr.Action
+                cleared_verified   = [bool]$cr.ClearedVerified
+                observed_owner_pid = [int]$cr.ObservedOwnerPid
+                format_count_after = [int]$cr.FormatCountAfter
+                has_unicode_after  = [bool]$cr.HasUnicodeAfter
+                sequence_after     = [uint64]$cr.SequenceAfter
             }
         }.GetNewClosure()
         Clear   = {
@@ -933,6 +1121,48 @@ function Test-GuestClipboardOracle {
     }
 }
 
+function New-SanitizedVietqrReceiptBlock {
+    param(
+        $RawVq,
+        [bool]$SchemaValid
+    )
+    if ($null -eq $RawVq -or ($RawVq -isnot [System.Collections.IDictionary])) {
+        return [ordered]@{
+            schema_valid                 = $false
+            route_scope                  = 'invalid'
+            route_kept_active_after_step = $false
+            route_abort_count            = $null
+            vietqr_seen_count            = $null
+            vietqr_escaped_count         = $null
+            vietqr_pending_count         = $null
+            vietqr_abort_failed_count    = $null
+        }
+    }
+    $scopeEnum = if ($RawVq.Contains('route_scope') -and ($RawVq['route_scope'] -is [string]) -and ($RawVq['route_scope'] -ceq 'context')) { 'context' } else { 'invalid' }
+    $keptBool = if ($RawVq.Contains('route_kept_active_after_step') -and ($RawVq['route_kept_active_after_step'] -is [bool])) { [bool]$RawVq['route_kept_active_after_step'] } else { $false }
+    $toNonNegInt = {
+        param($Val)
+        if ($null -eq $Val -or ($Val -is [bool]) -or ($Val -is [string]) -or ($Val -is [System.Collections.IDictionary]) -or ($Val -is [System.Collections.IEnumerable])) { return $null }
+        try {
+            $d = [double]$Val
+            if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or $d -lt 0 -or $d -ne [Math]::Truncate($d) -or $d -gt [double][int64]::MaxValue) { return $null }
+            return [int64]$d
+        } catch {
+            return $null
+        }
+    }
+    return [ordered]@{
+        schema_valid                 = $SchemaValid
+        route_scope                  = $scopeEnum
+        route_kept_active_after_step = $keptBool
+        route_abort_count            = (& $toNonNegInt $(if ($RawVq.Contains('route_abort_count')) { $RawVq['route_abort_count'] } else { $null }))
+        vietqr_seen_count            = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_seen_count')) { $RawVq['vietqr_seen_count'] } else { $null }))
+        vietqr_escaped_count         = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_escaped_count')) { $RawVq['vietqr_escaped_count'] } else { $null }))
+        vietqr_pending_count         = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_pending_count')) { $RawVq['vietqr_pending_count'] } else { $null }))
+        vietqr_abort_failed_count    = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_abort_failed_count')) { $RawVq['vietqr_abort_failed_count'] } else { $null }))
+    }
+}
+
 function Test-OsClipboardDriverPayload {
     param(
         $ParsedObject,
@@ -967,31 +1197,31 @@ function Test-OsClipboardDriverPayload {
     $vqOut = $null
     if ($ExpectedStep -ceq 'guest_copy_account' -or $ExpectedStep -ceq 'guest_copy_reference') {
         if ((-not $ParsedObject.Contains('vietqr_block')) -or ($null -eq $ParsedObject['vietqr_block']) -or ($ParsedObject['vietqr_block'] -isnot [System.Collections.IDictionary])) {
-            return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = $null }
+            return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = (New-SanitizedVietqrReceiptBlock -RawVq $null -SchemaValid $false) }
         }
-        $vq = $ParsedObject['vietqr_block']
-        if (($vq['route_scope'] -cne 'context') -or ($vq['route_kept_active_after_step'] -isnot [bool]) -or ($vq['route_kept_active_after_step'] -ne $true)) {
-            return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_PERSISTENT'; document_time_origin = $docOrigin; vietqr_block = $vq }
+        $vqRaw = $ParsedObject['vietqr_block']
+        $sanFail = New-SanitizedVietqrReceiptBlock -RawVq $vqRaw -SchemaValid $false
+        if (($sanFail['route_scope'] -cne 'context') -or ($sanFail['route_kept_active_after_step'] -ne $true)) {
+            return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_PERSISTENT'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
-        $abortCnt = if ($null -ne $vq['route_abort_count']) { [int64]$vq['route_abort_count'] } else { -1 }
-        $seenCnt = if ($null -ne $vq['vietqr_seen_count']) { [int64]$vq['vietqr_seen_count'] } else { -1 }
-        $escCnt = if ($null -ne $vq['vietqr_escaped_count']) { [int64]$vq['vietqr_escaped_count'] } else { -1 }
-        if ($abortCnt -lt 0 -or $seenCnt -lt 0 -or $escCnt -lt 0) {
-            return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = $vq }
+        $abortCnt = $sanFail['route_abort_count']
+        $seenCnt = $sanFail['vietqr_seen_count']
+        $escCnt = $sanFail['vietqr_escaped_count']
+        $pendCnt = $sanFail['vietqr_pending_count']
+        $abortFailCnt = $sanFail['vietqr_abort_failed_count']
+        if ($null -eq $abortCnt -or $null -eq $seenCnt -or $null -eq $escCnt -or $null -eq $pendCnt -or $null -eq $abortFailCnt) {
+            return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
         if ($escCnt -gt 0) {
-            return [ordered]@{ valid = $false; error = 'VIETQR_REQUEST_ESCAPED'; document_time_origin = $docOrigin; vietqr_block = $vq }
+            return [ordered]@{ valid = $false; error = 'VIETQR_REQUEST_ESCAPED'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
+        }
+        if ($abortFailCnt -gt 0 -or $pendCnt -gt 0 -or ($seenCnt -ne $abortCnt)) {
+            return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_INCOMPLETE'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
         if ($ExpectedStep -ceq 'guest_copy_account' -and $abortCnt -lt 1) {
-            return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_TRIGGERED'; document_time_origin = $docOrigin; vietqr_block = $vq }
+            return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_TRIGGERED'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
-        $vqOut = [ordered]@{
-            route_scope                  = [string]$vq['route_scope']
-            route_kept_active_after_step = [bool]$vq['route_kept_active_after_step']
-            route_abort_count            = $abortCnt
-            vietqr_seen_count            = $seenCnt
-            vietqr_escaped_count         = $escCnt
-        }
+        $vqOut = New-SanitizedVietqrReceiptBlock -RawVq $vqRaw -SchemaValid $true
     }
 
     return [ordered]@{
@@ -1118,21 +1348,39 @@ function Invoke-OsClipboardStep {
         if ($null -eq $preSnap -or $null -eq $preSnap['sequence'] -or ([uint64]$preSnap['sequence']) -eq 0UL) {
             throw 'CLIPBOARD_SEQUENCE_ZERO_PRE_STEP'
         }
+        $preSeq = [uint64]$preSnap['sequence']
         $setRes = $null
         try {
             $setRes = & $ClipOps.SetText $sentinel
             if ($null -ne $TouchState) { $TouchState['Touched'] = $true }
         } catch {
-            if ($null -ne $_.Exception -and $null -ne $_.Exception.Data -and $_.Exception.Data.Contains('ClipboardModified') -and ($_.Exception.Data['ClipboardModified'] -eq $true)) {
+            if (Test-ClipboardModifiedException -Exception $_.Exception) {
                 if ($null -ne $TouchState) { $TouchState['Touched'] = $true }
             }
             throw
+        }
+        $expectedArmHwnd = if ($null -ne $setRes -and ($setRes -is [System.Collections.IDictionary]) -and $setRes.Contains('harness_owner_hwnd')) {
+            [string]$setRes['harness_owner_hwnd']
+        } else {
+            ''
         }
         $armedSnap = Read-ClipOpsSnapshot -ClipOps $ClipOps
         $readBack = $armedSnap['text']
         $armedSeq = if ($null -ne $armedSnap['sequence']) { [uint64]$armedSnap['sequence'] } else { 0UL }
         $armedPid = if ($null -ne $armedSnap['owner_pid']) { [int]$armedSnap['owner_pid'] } else { 0 }
-        if ((-not [string]::Equals($readBack, $sentinel, [System.StringComparison]::Ordinal)) -or ($armedSeq -eq 0UL) -or ($armedPid -gt 0 -and $armedPid -ne $PID)) {
+        $armedHwnd = if ($null -ne $armedSnap['owner_hwnd']) { [string]$armedSnap['owner_hwnd'] } else { '' }
+        $armSeqDelta = if ($armedSeq -ge $preSeq) {
+            [uint64]($armedSeq - $preSeq)
+        } elseif ($armedSeq -gt 0UL) {
+            [uint64](($armedSeq - $preSeq) -band 0xFFFFFFFFUL)
+        } else {
+            0UL
+        }
+        $armTextOk = [string]::Equals($readBack, $sentinel, [System.StringComparison]::Ordinal)
+        $armSeqOk = ($armedSeq -gt 0UL) -and ($armSeqDelta -ge 1UL)
+        $armPidOk = ($armedPid -eq $PID)
+        $armHwndOk = (-not [string]::IsNullOrWhiteSpace($armedHwnd)) -and ($armedHwnd -cne '0x00000000') -and (-not [string]::IsNullOrWhiteSpace($expectedArmHwnd)) -and ($armedHwnd -ceq $expectedArmHwnd)
+        if ((-not $armTextOk) -or (-not $armSeqOk) -or (-not $armPidOk) -or (-not $armHwndOk)) {
             $stepRec = New-UnrunOsClipboardStepReceipt -StepName $StepName -DriverRelForward $receiptDriverPath -DriverSha256 $receiptDriverSha -RunCodeArgv $stepRunCodeArgvSanitized -PreconditionSample $PreconditionSample -PreconditionCheck $PreconditionCheck -Verdict 'ERROR' -CaseError 'CLIPBOARD_SENTINEL_VERIFY_FAILED'
             $stepRec['clipboard'] = $clipBlock
             return [ordered]@{
@@ -1174,38 +1422,48 @@ function Invoke-OsClipboardStep {
         }
     }
 
-    $stageRes = Invoke-GuardedRunCodeStage `
-        -PhaseTag 'phase2' `
-        -PhaseName $StepName `
-        -RepoRoot $RepoRoot `
-        -Mode 'precondition' `
-        -SessionName $SessionName `
-        -CfgRelForward $CfgRelForward `
-        -DriverInfo $DriverInfo `
-        -RunCodeArgv $RunCodeArgv `
-        -DriverLogFullPath $DriverLogFullPath `
-        -DriverLogRelForward $DriverLogRelForward `
-        -PreconditionSample $PreconditionSample `
-        -PreconditionCheck $PreconditionCheck `
-        -SampleIntervalMs $SampleIntervalMs `
-        -MaxSamples $MaxSamples `
-        -MaxWindows $MaxWindows `
-        -DriverTimeoutSec $DriverTimeoutSec `
-        -ObserverTimeoutMs $ObserverTimeoutMs `
-        -ProcessQueryTimeoutMs $ProcessQueryTimeoutMs `
-        -OpenStartedUtc $OpenStartedUtc `
-        -BeforeProcs $BeforeProcs `
-        -ExpectedCacheRoot $ExpectedCacheRoot `
-        -OwnedLauncherMap $OwnedLauncherMap `
-        -TrackedPidMap $TrackedPidMap `
-        -ActivePids $ActivePids `
-        -GetProcsBlock $GetProcsBlock `
-        -RunObsBlock $RunObsBlock `
-        -TrackLauncherBlock $TrackLauncherBlock `
-        -CleanupTrack $CleanupTrack `
-        -InjectedCliRunner $InjectedCliRunner `
-        -InjectedStartRunCodeProcess $InjectedStartRunCodeProcess `
-        -NpxExe $NpxExe
+    if ($IsPrivateStepDriver) {
+        $script:OsClipPrivateLogPolicy = @{
+            TargetLogFullPath = $DriverLogFullPath
+            HmacKey           = $EphemeralHmacKey
+        }
+    }
+    try {
+        $stageRes = Invoke-GuardedRunCodeStage `
+            -PhaseTag 'phase2' `
+            -PhaseName $StepName `
+            -RepoRoot $RepoRoot `
+            -Mode 'precondition' `
+            -SessionName $SessionName `
+            -CfgRelForward $CfgRelForward `
+            -DriverInfo $DriverInfo `
+            -RunCodeArgv $RunCodeArgv `
+            -DriverLogFullPath $DriverLogFullPath `
+            -DriverLogRelForward $DriverLogRelForward `
+            -PreconditionSample $PreconditionSample `
+            -PreconditionCheck $PreconditionCheck `
+            -SampleIntervalMs $SampleIntervalMs `
+            -MaxSamples $MaxSamples `
+            -MaxWindows $MaxWindows `
+            -DriverTimeoutSec $DriverTimeoutSec `
+            -ObserverTimeoutMs $ObserverTimeoutMs `
+            -ProcessQueryTimeoutMs $ProcessQueryTimeoutMs `
+            -OpenStartedUtc $OpenStartedUtc `
+            -BeforeProcs $BeforeProcs `
+            -ExpectedCacheRoot $ExpectedCacheRoot `
+            -OwnedLauncherMap $OwnedLauncherMap `
+            -TrackedPidMap $TrackedPidMap `
+            -ActivePids $ActivePids `
+            -GetProcsBlock $GetProcsBlock `
+            -RunObsBlock $RunObsBlock `
+            -TrackLauncherBlock $TrackLauncherBlock `
+            -CleanupTrack $CleanupTrack `
+            -InjectedCliRunner $InjectedCliRunner `
+            -InjectedStartRunCodeProcess $InjectedStartRunCodeProcess `
+            -NpxExe $NpxExe
+    } finally {
+        $script:OsClipPrivateLogPolicy = $null
+    }
 
     $stepReceipt = $stageRes.phase_receipt
     $stepReceipt['step'] = $StepName
@@ -1216,22 +1474,45 @@ function Invoke-OsClipboardStep {
         $stepReceipt['run_code_argv'] = $stepRunCodeArgvSanitized
         $stepReceipt['driver_sha256'] = $null
         $stepReceipt['driver_raw_output_sha256'] = $null
-        $stepReceipt['driver_hmac_12'] = Get-BytesHmac12Hex -Bytes ([System.IO.File]::ReadAllBytes($DriverInfo.full_path)) -HmacKey $EphemeralHmacKey
         $stepReceipt['driver_hash_policy'] = 'ephemeral_hmac_sha256_unkeyed_omitted'
+        try {
+            $stepReceipt['driver_hmac_12'] = Get-BytesHmac12Hex -Bytes ([System.IO.File]::ReadAllBytes($DriverInfo.full_path)) -HmacKey $EphemeralHmacKey
+        } catch {
+            $stepReceipt['driver_hmac_12'] = $null
+        }
+        $redactionOk = $true
         if (Test-Path -LiteralPath $DriverLogFullPath) {
             try {
                 $logObj = Get-Content -LiteralPath $DriverLogFullPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
-                if ($null -ne $logObj) {
-                    $origRawSha = [string]$logObj['raw_output_sha256']
-                    $logObj['raw_output_sha256'] = $null
-                    $logObj['raw_output_hmac_12'] = if ($origRawSha) { Get-BytesHmac12Hex -Bytes ($utf8NoBom.GetBytes($origRawSha)) -HmacKey $EphemeralHmacKey } else { $null }
-                    $logObj['raw_output_hash_policy'] = 'ephemeral_hmac_sha256_unkeyed_omitted'
-                    $sanLogContent = $logObj | ConvertTo-Json -Depth 8
-                    Write-Utf8NoBomSafe -FilePath $DriverLogFullPath -Content $sanLogContent
+                if ($null -eq $logObj -or ($null -ne $logObj['raw_output_sha256']) -or ([string]$logObj['raw_output_hmac_12'] -cnotmatch '\A[0-9a-f]{12}\z')) {
+                    $redactionOk = $false
+                } else {
                     $stepReceipt['driver_log_sha256'] = Get-BytesSha256Hex -Bytes ([System.IO.File]::ReadAllBytes($DriverLogFullPath))
                 }
             } catch {
-                $stepReceipt['driver_log_scrub_error'] = $true
+                $redactionOk = $false
+            }
+        } elseif ($stageRes.stage_verdict -ceq 'PASS') {
+            $redactionOk = $false
+        }
+        if (-not $redactionOk) {
+            $stepReceipt['driver_log_scrub_error'] = $true
+            $stepReceipt['verdict'] = 'ERROR'
+            $stepReceipt['case_error'] = 'DRIVER_LOG_REDACTION_FAILED'
+            return [ordered]@{
+                step_verdict            = 'ERROR'
+                case_error              = 'DRIVER_LOG_REDACTION_FAILED'
+                collection_ok           = $false
+                run_invalid_occluded    = $stageRes.run_invalid_occluded
+                cleanup_ok              = $stageRes.cleanup_ok
+                cleanup_error           = $stageRes.cleanup_error
+                pid_ambiguous           = $stageRes.pid_ambiguous
+                pid_reused              = $stageRes.pid_reused
+                pids_capped             = $stageRes.pids_capped
+                updated_tracked_pid_map = $stageRes.updated_tracked_pid_map
+                active_pids             = $stageRes.active_pids
+                document_time_origin    = $null
+                step_receipt            = $stepReceipt
             }
         }
     }
@@ -1677,30 +1958,29 @@ function Invoke-OsClipboardStep {
 function Remove-VerifiedPrivateRunArtifacts {
     param(
         [string]$PrivateDirFull,
+        [string]$PrivateRootFull,
+        [bool]$DirCreatedByRun = $false,
         [string[]]$ExplicitFilePaths = @()
     )
     $allDeleted = $true
-    $targets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($ep in $ExplicitFilePaths) {
-        if (-not [string]::IsNullOrWhiteSpace($ep)) {
-            [void]$targets.Add([System.IO.Path]::GetFullPath($ep))
-        }
+    if ([string]::IsNullOrWhiteSpace($PrivateDirFull) -or [string]::IsNullOrWhiteSpace($PrivateRootFull)) {
+        return $false
     }
-    if (-not [string]::IsNullOrWhiteSpace($PrivateDirFull) -and (Test-Path -LiteralPath $PrivateDirFull)) {
-        try {
-            $dInfo = Get-Item -LiteralPath $PrivateDirFull -Force
-            if (($dInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $dInfo.LinkTarget)) {
-                return $false
-            }
-            foreach ($f in @(Get-ChildItem -LiteralPath $PrivateDirFull -Force -File -Recurse)) {
-                [void]$targets.Add([System.IO.Path]::GetFullPath($f.FullName))
-            }
-        } catch {
-            $allDeleted = $false
-        }
+    $canonRoot = [System.IO.Path]::GetFullPath($PrivateRootFull)
+    $canonDir = [System.IO.Path]::GetFullPath($PrivateDirFull)
+    $rootPrefix = $canonRoot.TrimEnd('\') + '\'
+    if (-not $canonDir.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
     }
+    $dirPrefix = $canonDir.TrimEnd('\') + '\'
 
-    foreach ($tp in $targets) {
+    foreach ($ep in $ExplicitFilePaths) {
+        if ([string]::IsNullOrWhiteSpace($ep)) { continue }
+        $tp = [System.IO.Path]::GetFullPath($ep)
+        if (-not $tp.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $allDeleted = $false
+            continue
+        }
         if (Test-Path -LiteralPath $tp) {
             try {
                 $fi = Get-Item -LiteralPath $tp -Force
@@ -1721,18 +2001,23 @@ function Remove-VerifiedPrivateRunArtifacts {
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($PrivateDirFull) -and (Test-Path -LiteralPath $PrivateDirFull)) {
+    if (-not $DirCreatedByRun) {
+        return $false
+    }
+
+    if (Test-Path -LiteralPath $canonDir) {
         try {
-            $di = Get-Item -LiteralPath $PrivateDirFull -Force
-            if (($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $di = Get-Item -LiteralPath $canonDir -Force
+            if (($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $di.LinkTarget) -or (-not $di.PSIsContainer)) {
                 $allDeleted = $false
             } else {
-                Remove-Item -LiteralPath $PrivateDirFull -Recurse -Force -ErrorAction Stop
+                # Strictly non-recursive: fails closed if an unowned/unexpected file exists inside dir!
+                [System.IO.Directory]::Delete($canonDir, $false)
             }
         } catch {
             $allDeleted = $false
         }
-        if ([System.IO.Directory]::Exists($PrivateDirFull) -or (Test-Path -LiteralPath $PrivateDirFull)) {
+        if ([System.IO.Directory]::Exists($canonDir) -or (Test-Path -LiteralPath $canonDir)) {
             $allDeleted = $false
         }
     }
@@ -1745,24 +2030,26 @@ function Get-PlaywrightCliSinkInventory {
     $sinkFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot '.playwright-cli'))
     $map = @{}
     if (-not (Test-Path -LiteralPath $sinkFull)) {
-        return [ordered]@{ exists = $false; valid = $true; files = $map }
+        return [ordered]@{ exists = $false; valid = $true; error = $null; files = $map }
     }
     try {
         $dInfo = Get-Item -LiteralPath $sinkFull -Force
         if (($dInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $dInfo.LinkTarget) -or (-not $dInfo.PSIsContainer)) {
-            return [ordered]@{ exists = $true; valid = $false; files = $map }
+            return [ordered]@{ exists = $true; valid = $false; error = 'CLI_SINK_PREINVENTORY_FAILED'; files = @{} }
         }
         foreach ($f in @(Get-ChildItem -LiteralPath $sinkFull -Force -File -Recurse)) {
-            if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $f.LinkTarget)) {
+                return [ordered]@{ exists = $true; valid = $false; error = 'CLI_SINK_PREINVENTORY_FAILED'; files = @{} }
+            }
             $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
             $map[[System.IO.Path]::GetFullPath($f.FullName)] = [ordered]@{
                 sha256 = (Get-BytesSha256Hex -Bytes $bytes)
                 length = $bytes.Length
             }
         }
-        return [ordered]@{ exists = $true; valid = $true; files = $map }
+        return [ordered]@{ exists = $true; valid = $true; error = $null; files = $map }
     } catch {
-        return [ordered]@{ exists = $true; valid = $false; files = $map }
+        return [ordered]@{ exists = $true; valid = $false; error = 'CLI_SINK_PREINVENTORY_FAILED'; files = @{} }
     }
 }
 
@@ -1772,113 +2059,167 @@ function Complete-PlaywrightCliSinkAudit {
         [hashtable]$PreInventory,
         [string[]]$CanaryValues = @()
     )
-    $sinkFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot '.playwright-cli'))
-    $preFiles = if ($null -ne $PreInventory -and $PreInventory.Contains('files')) { $PreInventory['files'] } else { @{} }
+    $canonRepo = [System.IO.Path]::GetFullPath($RepoRoot)
+    $sinkFull = [System.IO.Path]::GetFullPath((Join-Path $canonRepo '.playwright-cli'))
     $scanTerms = @($CanaryValues | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $scanPerformed = ($scanTerms.Count -gt 0)
+
+    if ($null -eq $PreInventory -or ($PreInventory['valid'] -ne $true)) {
+        return [ordered]@{
+            sink_rel                        = '.playwright-cli'
+            audit_ok                        = $false
+            audit_error                     = 'CLI_SINK_PREINVENTORY_FAILED'
+            sink_dir_valid                  = $false
+            pre_existing_count              = 0
+            new_or_modified_count           = 0
+            modified_preexisting_count      = 0
+            private_canary_scan_performed   = $scanPerformed
+            private_canary_detected         = $false
+            canary_match_count              = 0
+            canary_relative_paths           = @()
+            cleanup_deleted_new_files_count = 0
+            cleanup_delete_errors_count     = 0
+            claim_boundary                  = 'Pre-inventory failed; .playwright-cli/ left untouched on disk.'
+        }
+    }
+
+    $preFiles = if ($PreInventory.Contains('files')) { $PreInventory['files'] } else { @{} }
+    if (-not (Test-Path -LiteralPath $sinkFull)) {
+        return [ordered]@{
+            sink_rel                        = '.playwright-cli'
+            audit_ok                        = $true
+            audit_error                     = $null
+            sink_dir_valid                  = $true
+            pre_existing_count              = $preFiles.Count
+            new_or_modified_count           = 0
+            modified_preexisting_count      = 0
+            private_canary_scan_performed   = $scanPerformed
+            private_canary_detected         = $false
+            canary_match_count              = 0
+            canary_relative_paths           = @()
+            cleanup_deleted_new_files_count = 0
+            cleanup_delete_errors_count     = 0
+            claim_boundary                  = 'External .playwright-cli/ sink does not exist; zero files created or deleted.'
+        }
+    }
+
     $newCount = 0
     $modPreCount = 0
     $canaryMatchCount = 0
     $canaryDetected = $false
-    $deletedNewCount = 0
-    $deleteErrorsCount = 0
-    $utf8Strict = [System.Text.UTF8Encoding]::new($false, $false)
+    $canaryRelPaths = [System.Collections.Generic.List[string]]::new()
+    $utf8Decode = [System.Text.UTF8Encoding]::new($false, $false)
 
-    if (-not (Test-Path -LiteralPath $sinkFull)) {
-        return [ordered]@{
-            sink_rel                          = '.playwright-cli'
-            sink_dir_valid                    = $true
-            pre_existing_count                = $preFiles.Count
-            new_or_modified_count             = 0
-            modified_preexisting_count        = 0
-            private_canary_scan_performed     = $scanPerformed
-            private_canary_detected           = $false
-            canary_match_count                = 0
-            cleanup_deleted_new_files_count   = 0
-            cleanup_delete_errors_count       = 0
-            claim_boundary                    = 'Wrapper controls stdout, receipt, and wrapper-normalized logs; raw playwright-cli pipes stay in memory only; external .playwright-cli/ sink is post-run inventoried, scanned, and run-created files are deleted without disturbing pre-existing files.'
+    try {
+        $dInfo = Get-Item -LiteralPath $sinkFull -Force
+        if (($dInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $dInfo.LinkTarget) -or (-not $dInfo.PSIsContainer)) {
+            throw 'Invalid sink dir'
         }
-    }
-
-    $dInfo = Get-Item -LiteralPath $sinkFull -Force
-    if (($dInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $dInfo.LinkTarget) -or (-not $dInfo.PSIsContainer)) {
-        return [ordered]@{
-            sink_rel                          = '.playwright-cli'
-            sink_dir_valid                    = $false
-            pre_existing_count                = $preFiles.Count
-            new_or_modified_count             = 0
-            modified_preexisting_count        = 0
-            private_canary_scan_performed     = $scanPerformed
-            private_canary_detected           = $false
-            canary_match_count                = 0
-            cleanup_deleted_new_files_count   = 0
-            cleanup_delete_errors_count       = 1
-            claim_boundary                    = 'Wrapper controls stdout, receipt, and wrapper-normalized logs; external .playwright-cli/ sink failed non-reparse check.'
-        }
-    }
-
-    $postFiles = @(Get-ChildItem -LiteralPath $sinkFull -Force -File -Recurse)
-    foreach ($pf in $postFiles) {
-        if (($pf.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            $deleteErrorsCount++
-            continue
-        }
-        $canonP = [System.IO.Path]::GetFullPath($pf.FullName)
-        $isPre = $preFiles.ContainsKey($canonP)
-        $bytes = [System.IO.File]::ReadAllBytes($canonP)
-        $curSha = Get-BytesSha256Hex -Bytes $bytes
-        if ($isPre) {
-            if ($preFiles[$canonP]['sha256'] -cne $curSha) {
-                $modPreCount++
+        foreach ($pf in @(Get-ChildItem -LiteralPath $sinkFull -Force -File -Recurse)) {
+            if (($pf.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $pf.LinkTarget)) {
+                throw 'Reparse file in sink'
+            }
+            $canonP = [System.IO.Path]::GetFullPath($pf.FullName)
+            $isPre = $preFiles.ContainsKey($canonP)
+            $bytes = [System.IO.File]::ReadAllBytes($canonP)
+            $curSha = Get-BytesSha256Hex -Bytes $bytes
+            $changedOrNew = (-not $isPre) -or ($preFiles[$canonP]['sha256'] -cne $curSha)
+            if ($changedOrNew) {
                 $newCount++
+                if ($isPre) { $modPreCount++ }
                 if ($scanPerformed) {
-                    $txt = $utf8Strict.GetString($bytes)
+                    $txt = $utf8Decode.GetString($bytes)
+                    $fileHit = $false
                     foreach ($term in $scanTerms) {
                         if ($txt.Contains($term, [System.StringComparison]::Ordinal)) {
                             $canaryDetected = $true
                             $canaryMatchCount++
+                            $fileHit = $true
                         }
+                    }
+                    if ($fileHit) {
+                        $relFwd = ([System.IO.Path]::GetRelativePath($canonRepo, $canonP)).Replace('\', '/')
+                        [void]$canaryRelPaths.Add($relFwd)
                     }
                 }
             }
-            continue
         }
-
-        $newCount++
-        if ($scanPerformed) {
-            $txt = $utf8Strict.GetString($bytes)
-            foreach ($term in $scanTerms) {
-                if ($txt.Contains($term, [System.StringComparison]::Ordinal)) {
-                    $canaryDetected = $true
-                    $canaryMatchCount++
-                }
-            }
-        }
-        try {
-            if ($pf.IsReadOnly) { $pf.IsReadOnly = $false }
-            [System.IO.File]::Delete($canonP)
-            if ([System.IO.File]::Exists($canonP)) {
-                $deleteErrorsCount++
-            } else {
-                $deletedNewCount++
-            }
-        } catch {
-            $deleteErrorsCount++
+    } catch {
+        return [ordered]@{
+            sink_rel                        = '.playwright-cli'
+            audit_ok                        = $false
+            audit_error                     = 'CLI_SINK_POSTINVENTORY_FAILED'
+            sink_dir_valid                  = $false
+            pre_existing_count              = $preFiles.Count
+            new_or_modified_count           = $newCount
+            modified_preexisting_count      = $modPreCount
+            private_canary_scan_performed   = $scanPerformed
+            private_canary_detected         = $canaryDetected
+            canary_match_count              = $canaryMatchCount
+            canary_relative_paths           = [string[]]$canaryRelPaths.ToArray()
+            cleanup_deleted_new_files_count = 0
+            cleanup_delete_errors_count     = 0
+            claim_boundary                  = 'Post-inventory of .playwright-cli/ failed; no files deleted.'
         }
     }
 
     return [ordered]@{
-        sink_rel                          = '.playwright-cli'
-        sink_dir_valid                    = $true
-        pre_existing_count                = $preFiles.Count
-        new_or_modified_count             = $newCount
-        modified_preexisting_count        = $modPreCount
-        private_canary_scan_performed     = $scanPerformed
-        private_canary_detected           = $canaryDetected
-        canary_match_count                = $canaryMatchCount
-        cleanup_deleted_new_files_count   = $deletedNewCount
-        cleanup_delete_errors_count       = $deleteErrorsCount
-        claim_boundary                    = 'Wrapper controls stdout, receipt, and wrapper-normalized logs; raw playwright-cli pipes stay in memory only; external .playwright-cli/ sink is post-run inventoried, scanned, and run-created files are deleted without disturbing pre-existing files.'
+        sink_rel                        = '.playwright-cli'
+        audit_ok                        = $true
+        audit_error                     = if ($canaryDetected) { 'CLI_SINK_CANARY_DETECTED' } else { $null }
+        sink_dir_valid                  = $true
+        pre_existing_count              = $preFiles.Count
+        new_or_modified_count           = $newCount
+        modified_preexisting_count      = $modPreCount
+        private_canary_scan_performed   = $scanPerformed
+        private_canary_detected         = $canaryDetected
+        canary_match_count              = $canaryMatchCount
+        canary_relative_paths           = [string[]]$canaryRelPaths.ToArray()
+        cleanup_deleted_new_files_count = 0
+        cleanup_delete_errors_count     = 0
+        claim_boundary                  = 'Wrapper controls stdout, receipt, and wrapper-normalized logs; .playwright-cli/ is inventoried and canary-scanned ONLY without deleting files (operator handles host sink cleanup; any detected canary blocks PASS).'
+    }
+}
+
+function Invoke-OsClipboardAtomicClear {
+    param(
+        [hashtable]$ClipOps,
+        [int]$HarnessPid,
+        [int[]]$AllowedFirefoxPids = @()
+    )
+    if ($null -eq $ClipOps) {
+        throw 'ClipOps missing'
+    }
+    if ($ClipOps.Contains('ClearIfExpected') -and $null -ne $ClipOps.ClearIfExpected) {
+        return (& $ClipOps.ClearIfExpected $HarnessPid $AllowedFirefoxPids)
+    }
+    $preSnap = Read-ClipOpsSnapshot -ClipOps $ClipOps
+    $fmtPre = if ($null -ne $preSnap['format_count']) { [int]$preSnap['format_count'] } else { 0 }
+    $hasUniPre = [bool]$preSnap['has_unicode_text']
+    $obsPid = if ($null -ne $preSnap['owner_pid']) { [int]$preSnap['owner_pid'] } else { 0 }
+    $hasData = ($fmtPre -gt 0 -or $hasUniPre)
+    $pidAllowed = ($obsPid -eq $HarnessPid) -or ($obsPid -gt 0 -and ($AllowedFirefoxPids -contains $obsPid))
+    if ($hasData -and (-not $pidAllowed)) {
+        return [ordered]@{
+            action             = if ($obsPid -le 0) { 'skipped_unknown_owner' } else { 'skipped_external_owner' }
+            cleared_verified   = $false
+            observed_owner_pid = $obsPid
+            format_count_after = $fmtPre
+            has_unicode_after  = $hasUniPre
+        }
+    }
+    & $ClipOps.Clear
+    $afterSnap = Read-ClipOpsSnapshot -ClipOps $ClipOps
+    $afterFmt = if ($null -ne $afterSnap['format_count']) { [int]$afterSnap['format_count'] } else { -1 }
+    $afterVal = $afterSnap['text']
+    $afterUni = [bool]$afterSnap['has_unicode_text']
+    $verified = ($afterFmt -eq 0 -and (-not $afterUni) -and [string]::IsNullOrEmpty($afterVal))
+    return [ordered]@{
+        action             = if ($verified) { 'cleared_and_verified' } else { 'clear_leftover_formats' }
+        cleared_verified   = $verified
+        observed_owner_pid = $obsPid
+        format_count_after = $afterFmt
+        has_unicode_after  = $afterUni
     }
 }
 
@@ -1919,7 +2260,17 @@ function Invoke-OsClipboardRun {
 
     $invocationId = ([guid]::NewGuid().ToString('N')).Substring(0, 12)
     $outInfo = Test-OutDirSafeAndCreateUniqueRunDir -RepoRoot $RepoRoot -OutDir $OutDir -InvocationId $invocationId -DryRunOnly $true
-    $privateOutInfo = Test-OutDirSafeAndCreateUniqueRunDir -RepoRoot $RepoRoot -OutDir '.build/bh07-osclip-private' -InvocationId $invocationId -DryRunOnly $true
+    $privateRootRel = '.build/bh07-osclip-private'
+    $privateOutInfo = Test-OutDirSafeAndCreateUniqueRunDir -RepoRoot $RepoRoot -OutDir $privateRootRel -InvocationId $invocationId -DryRunOnly $true
+
+    $canonRepoRoot = [System.IO.Path]::GetFullPath($RepoRoot)
+    $canonOutRoot = [System.IO.Path]::GetFullPath((Join-Path $canonRepoRoot ($outInfo.out_dir_rel_forward.Replace('/', '\'))))
+    $canonPrivateRoot = [System.IO.Path]::GetFullPath((Join-Path $canonRepoRoot ($privateRootRel.Replace('/', '\'))))
+    $outPrefix = $canonOutRoot.TrimEnd('\') + '\'
+    $privPrefix = $canonPrivateRoot.TrimEnd('\') + '\'
+    if (($canonOutRoot -ieq $canonPrivateRoot) -or $canonOutRoot.StartsWith($privPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or $canonPrivateRoot.StartsWith($outPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Fail-Guard 'GUARD_INVALID_OUT_DIR' '-OutDir cannot equal, contain, or reside inside .build/bh07-osclip-private'
+    }
 
     $fixedObserverRel = 'scripts/bh07_browser/firefox_native_window_observer.ps1'
     $resolvedObserverPath = Resolve-GuardedNonReparseLeafFile -RepoRoot $RepoRoot -RelPath $fixedObserverRel -ErrorCode 'GUARD_MISSING_OBSERVER' -LabelForError 'fixed observer script'
@@ -1975,7 +2326,7 @@ function Invoke-OsClipboardRun {
         browser_permission_grant_used         = $false
         navigator_clipboard_used              = $false
         writer_provenance_api                 = 'user32.dll!GetClipboardOwner+GetWindowThreadProcessId'
-        writer_provenance_limits              = 'Win32 GetClipboardOwner identifies the window owning clipboard at snapshot time; same-desktop processes at equal UIPI could pass another HWND to OpenClipboard, and clipboard monitors may read asynchronously.'
+        writer_provenance_limits              = 'Host operates under declared single-user dedicated test machine premise (no concurrent external clipboard/playwright-cli actors). Win32 GetClipboardOwner identifies the window owning clipboard at snapshot time; same-desktop processes at equal UIPI could still race OpenClipboard or read via async monitors.'
         format_empty_verification_api         = 'user32.dll!CountClipboardFormats'
         correlation_hash_mode                 = 'ephemeral_hmac_sha256_per_run_key_discarded'
         comparison_rule_guest                 = 'exact_ordinal_no_trim_no_crlf_normalization'
@@ -1984,7 +2335,9 @@ function Invoke-OsClipboardRun {
         sequence_delta_rule                   = 'must_be_>=1_and_sequence_nonzero'
         sequence_delta_not_one_interpretation = 'recorded_only_not_auto_concluded_when_attributed_to_firefox_tree'
         vietqr_block_scope                    = 'context_persistent_until_browser_close'
-        operator_host_clipboard_constraint    = 'Host desktop operator must not copy or modify OS clipboard while run is in progress.'
+        vietqr_post_close_telemetry           = 'not_observable_after_cli_close_declared_limit'
+        cli_sink_audit_policy                 = 'inventory_and_canary_scan_only_never_delete'
+        operator_host_clipboard_constraint    = 'Dedicated single-user test machine: operator must not copy or run concurrent playwright-cli/clipboard tools during run.'
     }
 
     if ($DryRun) {
@@ -2058,115 +2411,126 @@ function Invoke-OsClipboardRun {
 
     $ephemeralHmacKey = [byte[]]::new(32)
     [System.Security.Cryptography.RandomNumberGenerator]::Fill($ephemeralHmacKey)
-    $expectedReceiverHmac12 = if ($Mode -ceq 'guest_qr' -and $null -ne $expectedReceiverInfo -and $null -ne $expectedReceiverInfo['raw_bytes']) {
-        Get-BytesHmac12Hex -Bytes $expectedReceiverInfo['raw_bytes'] -HmacKey $ephemeralHmacKey
-    } else {
-        $null
-    }
-    $canaryTerms = if ($Mode -ceq 'guest_qr' -and $null -ne $expectedReceiverInfo -and $null -ne $expectedReceiverInfo['data']) {
-        @($expectedReceiverInfo['data'].Values)
-    } else {
-        @()
-    }
-
-    $openLogFullPath = Join-Path $RepoRoot ($openLogRelForward.Replace('/', '\'))
-    $step1DriverLogFullPath = Join-Path $RepoRoot ($step1DriverLogRelForward.Replace('/', '\'))
-    $step2DriverLogFullPath = if ($null -ne $step2DriverLogRelForward) { Join-Path $RepoRoot ($step2DriverLogRelForward.Replace('/', '\')) } else { $null }
-    $closeLogFullPath = Join-Path $RepoRoot ($closeLogRelForward.Replace('/', '\'))
-    $receiptFullPath = Join-Path $RepoRoot ($receiptRelForward.Replace('/', '\'))
-
-    $expectedCacheRoot = Get-ExpectedPlaywrightCacheRoot
-    $startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
-    $openExit = $null
-    $closeExit = $null
-    $caseError = $null
-    $cleanupOk = $true
-    $cleanupError = $null
-    $sessionAttempted = $false
-    $clipboardTouchState = @{ Touched = $false }
-    $clipboardClearedVerified = $null
-    $clipboardCleanupAction = 'skipped_untouched'
-    $privateDriverDeletedVerified = $false
-    $privateDriverPathsCreated = [System.Collections.Generic.List[string]]::new()
-    $cliSinkPreInventory = Get-PlaywrightCliSinkInventory -RepoRoot $RepoRoot
-    $cliSinkAudit = $null
-    $knownOwnedFirefoxPids = [System.Collections.Generic.HashSet[int]]::new()
-    $targetRootPids = @()
-    $targetPids = @()
-    $pidAmbiguous = $false
-    $pidReused = $false
-    $pidsCapped = $false
-
-    $anyPreconditionFailed = $false
-    $isPrivateStep1 = ($Mode -ceq 'guest_qr')
-    $step1RunCodeArgvReceipt = if ($isPrivateStep1) {
-        @($step1RunCodeArgv | ForEach-Object { if ($_ -like '--filename=*') { '--filename=[ephemeral-private-redacted]' } else { $_ } })
-    } else {
-        $step1RunCodeArgv
-    }
-    $step1ReceiptBlock = New-UnrunOsClipboardStepReceipt -StepName $step1Name -DriverRelForward $(if ($isPrivateStep1) { $null } else { $step1DriverRelForward }) -DriverSha256 $null -RunCodeArgv $step1RunCodeArgvReceipt
-    $step2ReceiptBlock = if ($Mode -ceq 'guest_qr') {
-        New-UnrunOsClipboardStepReceipt -StepName $step2Name -DriverRelForward $step2DriverRelForward -DriverSha256 $null -RunCodeArgv $step2RunCodeArgv
-    } else {
-        $null
-    }
-    $step1Res = $null
-    $step2Res = $null
-    $documentTimeOriginSame = if ($Mode -ceq 'guest_qr') { 'not_measured' } else { $null }
-
-    $cleanupTrack = @{
-        CimTimeoutCount         = 0
-        CimUnverifiedStopCount  = 0
-        RunCodeKillAttempted    = $false
-        RunCodeRootExitVerified = $null
-    }
-
-    $currentStepTag = $step1Name
-    $getProcs = {
-        param([bool]$DuringOpen = $false, [int]$BudgetMs = $ProcessQueryTimeoutMs)
-        $snapOut = Invoke-ProcessSnapshotBounded -SnapshotBlock $InjectedProcessSnapshot -SnapshotState $InjectedSnapshotState -TimeoutMs $BudgetMs -DuringOpen $DuringOpen
-        if ($snapOut.TimedOut) {
-            $cleanupTrack.CimTimeoutCount++
-            if (-not $snapOut.StopSignalCompleted) {
-                $cleanupTrack.CimUnverifiedStopCount++
-            }
-        }
-        return $snapOut
-    }
-    $runObs = {
-        param($StageName, $Pids, $TimeoutMs, $PhaseTagIgnored = '')
-        if ($null -ne $InjectedObserverRunner) {
-            return (& $InjectedObserverRunner $StageName $Pids $MaxWindows $TimeoutMs $currentStepTag)
-        }
-        return (Invoke-ObserverSampleBounded -ObsScriptPath $resolvedObserverPath -StageName $StageName -TargetPidInts $Pids -MaxWinInt $MaxWindows -TimeoutMs $TimeoutMs -WorkDir $RepoRoot)
-    }
-
     try {
-        # Create config + ephemeral private driver directory & step1 driver strictly inside try/finally so ANY error triggers deletion & verification
-        $cfgFullPath = Join-Path $RepoRoot ($cfgRelForward.Replace('/', '\'))
-        Write-Utf8NoBomSafe -FilePath $cfgFullPath -Content $modeSpec.config_json
-        Assert-WrittenFileSha256 -FilePath $cfgFullPath -ExpectedSha256 $modeSpec.config_sha256
-        if (-not (Test-StrictGuardedConfig -ConfigBytes ([System.IO.File]::ReadAllBytes($cfgFullPath)) -Mode 'precondition')) {
-            Fail-Guard 'GUARD_INVALID_CONFIG' 'written guarded config failed strict schema validation'
-        }
-
-        $privateOutInfo = Test-OutDirSafeAndCreateUniqueRunDir -RepoRoot $RepoRoot -OutDir '.build/bh07-osclip-private' -InvocationId $invocationId -DryRunOnly $false
-        $privateSubDirRel = $privateOutInfo.run_sub_dir_rel_forward
-        $privateSubDirFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot ($privateSubDirRel.Replace('/', '\'))))
-
-        $step1Spec = if ($Mode -ceq 'cohost_copy') {
-            New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'cohost_copy'
+        $expectedReceiverHmac12 = if ($Mode -ceq 'guest_qr' -and $null -ne $expectedReceiverInfo -and $null -ne $expectedReceiverInfo['raw_bytes']) {
+            Get-BytesHmac12Hex -Bytes $expectedReceiverInfo['raw_bytes'] -HmacKey $ephemeralHmacKey
         } else {
-            New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'guest_copy_account' -ExpectedReceiver $expectedReceiverInfo.data
+            $null
         }
-        $step1DriverFullPath = [System.IO.Path]::GetFullPath((Join-Path $privateSubDirFull $step1DriverLeaf))
-        [void]$privateDriverPathsCreated.Add($step1DriverFullPath)
-        $step1DriverSha256 = Write-HandoffFileExclusiveNoAlias `
-            -TargetPath $step1DriverFullPath `
-            -ExpectedDirFull $privateSubDirFull `
-            -Bytes $step1Spec.bytes `
-            -FixtureLabel $Label `
-            -ErrorCode 'STEP1_DRIVER_WRITE_FAILED'
+        $canaryTerms = if ($Mode -ceq 'guest_qr' -and $null -ne $expectedReceiverInfo -and $null -ne $expectedReceiverInfo['data']) {
+            @($expectedReceiverInfo['data'].Values)
+        } else {
+            @()
+        }
+
+        $openLogFullPath = Join-Path $RepoRoot ($openLogRelForward.Replace('/', '\'))
+        $step1DriverLogFullPath = Join-Path $RepoRoot ($step1DriverLogRelForward.Replace('/', '\'))
+        $step2DriverLogFullPath = if ($null -ne $step2DriverLogRelForward) { Join-Path $RepoRoot ($step2DriverLogRelForward.Replace('/', '\')) } else { $null }
+        $closeLogFullPath = Join-Path $RepoRoot ($closeLogRelForward.Replace('/', '\'))
+        $receiptFullPath = Join-Path $RepoRoot ($receiptRelForward.Replace('/', '\'))
+
+        $expectedCacheRoot = Get-ExpectedPlaywrightCacheRoot
+        $startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        $openExit = $null
+        $closeExit = $null
+        $caseError = $null
+        $cleanupOk = $true
+        $cleanupError = $null
+        $sessionAttempted = $false
+        $clipboardTouchState = @{ Touched = $false }
+        $clipboardClearedVerified = $null
+        $clipboardCleanupAction = 'skipped_untouched'
+        $privateDriverDeletedVerified = $false
+        $privateSubDirCreated = $false
+        $privateRootFull = $canonPrivateRoot
+        $privateDriverPathsCreated = [System.Collections.Generic.List[string]]::new()
+        $cliSinkPreInventory = Get-PlaywrightCliSinkInventory -RepoRoot $RepoRoot
+        $cliSinkAudit = $null
+        $knownOwnedFirefoxPids = [System.Collections.Generic.HashSet[int]]::new()
+        $targetRootPids = @()
+        $targetPids = @()
+        $pidAmbiguous = $false
+        $pidReused = $false
+        $pidsCapped = $false
+
+        $anyPreconditionFailed = $false
+        $isPrivateStep1 = ($Mode -ceq 'guest_qr')
+        $step1RunCodeArgvReceipt = if ($isPrivateStep1) {
+            @($step1RunCodeArgv | ForEach-Object { if ($_ -like '--filename=*') { '--filename=[ephemeral-private-redacted]' } else { $_ } })
+        } else {
+            $step1RunCodeArgv
+        }
+        $step1ReceiptBlock = New-UnrunOsClipboardStepReceipt -StepName $step1Name -DriverRelForward $(if ($isPrivateStep1) { $null } else { $step1DriverRelForward }) -DriverSha256 $null -RunCodeArgv $step1RunCodeArgvReceipt
+        $step2ReceiptBlock = if ($Mode -ceq 'guest_qr') {
+            New-UnrunOsClipboardStepReceipt -StepName $step2Name -DriverRelForward $step2DriverRelForward -DriverSha256 $null -RunCodeArgv $step2RunCodeArgv
+        } else {
+            $null
+        }
+        $step1Res = $null
+        $step2Res = $null
+        $documentTimeOriginSame = if ($Mode -ceq 'guest_qr') { 'not_measured' } else { $null }
+
+        $cleanupTrack = @{
+            CimTimeoutCount         = 0
+            CimUnverifiedStopCount  = 0
+            RunCodeKillAttempted    = $false
+            RunCodeRootExitVerified = $null
+        }
+
+        $currentStepTag = $step1Name
+        $getProcs = {
+            param([bool]$DuringOpen = $false, [int]$BudgetMs = $ProcessQueryTimeoutMs)
+            $snapOut = Invoke-ProcessSnapshotBounded -SnapshotBlock $InjectedProcessSnapshot -SnapshotState $InjectedSnapshotState -TimeoutMs $BudgetMs -DuringOpen $DuringOpen
+            if ($snapOut.TimedOut) {
+                $cleanupTrack.CimTimeoutCount++
+                if (-not $snapOut.StopSignalCompleted) {
+                    $cleanupTrack.CimUnverifiedStopCount++
+                }
+            }
+            return $snapOut
+        }
+        $runObs = {
+            param($StageName, $Pids, $TimeoutMs, $PhaseTagIgnored = '')
+            if ($null -ne $InjectedObserverRunner) {
+                return (& $InjectedObserverRunner $StageName $Pids $MaxWindows $TimeoutMs $currentStepTag)
+            }
+            return (Invoke-ObserverSampleBounded -ObsScriptPath $resolvedObserverPath -StageName $StageName -TargetPidInts $Pids -MaxWinInt $MaxWindows -TimeoutMs $TimeoutMs -WorkDir $RepoRoot)
+        }
+
+        try {
+            if ($cliSinkPreInventory['valid'] -ne $true) {
+                $caseError = 'CLI_SINK_PREINVENTORY_FAILED'
+                $cleanupOk = $false
+                if ($null -eq $cleanupError) { $cleanupError = 'CLI_SINK_PREINVENTORY_FAILED' }
+                throw 'GUARDED_ABORT:CLI_SINK_PREINVENTORY_FAILED'
+            }
+
+            # Create config + ephemeral private driver directory & step1 driver strictly inside try/finally so ANY error triggers verified cleanup
+            $cfgFullPath = Join-Path $RepoRoot ($cfgRelForward.Replace('/', '\'))
+            Write-Utf8NoBomSafe -FilePath $cfgFullPath -Content $modeSpec.config_json
+            Assert-WrittenFileSha256 -FilePath $cfgFullPath -ExpectedSha256 $modeSpec.config_sha256
+            if (-not (Test-StrictGuardedConfig -ConfigBytes ([System.IO.File]::ReadAllBytes($cfgFullPath)) -Mode 'precondition')) {
+                Fail-Guard 'GUARD_INVALID_CONFIG' 'written guarded config failed strict schema validation'
+            }
+
+            $privateOutInfo = Test-OutDirSafeAndCreateUniqueRunDir -RepoRoot $RepoRoot -OutDir $privateRootRel -InvocationId $invocationId -DryRunOnly $false
+            $privateSubDirCreated = $true
+            $privateSubDirRel = $privateOutInfo.run_sub_dir_rel_forward
+            $privateSubDirFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot ($privateSubDirRel.Replace('/', '\'))))
+
+            $step1Spec = if ($Mode -ceq 'cohost_copy') {
+                New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'cohost_copy'
+            } else {
+                New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'guest_copy_account' -ExpectedReceiver $expectedReceiverInfo.data
+            }
+            $step1DriverFullPath = [System.IO.Path]::GetFullPath((Join-Path $privateSubDirFull $step1DriverLeaf))
+            $step1DriverSha256 = Write-HandoffFileExclusiveNoAlias `
+                -TargetPath $step1DriverFullPath `
+                -ExpectedDirFull $privateSubDirFull `
+                -Bytes $step1Spec.bytes `
+                -FixtureLabel $Label `
+                -ErrorCode 'STEP1_DRIVER_WRITE_FAILED'
+            [void]$privateDriverPathsCreated.Add($step1DriverFullPath)
         $step1DriverInfo = [ordered]@{
             full_path   = $step1DriverFullPath
             rel_forward = $step1DriverRelForward
@@ -2342,13 +2706,13 @@ function Invoke-OsClipboardRun {
                         $step1DocOrigin = $step1Res.document_time_origin
                         $step2Spec = New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'guest_copy_reference' -ExpectedDocTimeOrigin $step1DocOrigin
                         $step2DriverFullPath = [System.IO.Path]::GetFullPath((Join-Path $privateSubDirFull $step2DriverLeaf))
-                        [void]$privateDriverPathsCreated.Add($step2DriverFullPath)
                         $step2DriverSha256 = Write-HandoffFileExclusiveNoAlias `
                             -TargetPath $step2DriverFullPath `
                             -ExpectedDirFull $privateSubDirFull `
                             -Bytes $step2Spec.bytes `
                             -FixtureLabel $Label `
                             -ErrorCode 'STEP2_DRIVER_WRITE_FAILED'
+                        [void]$privateDriverPathsCreated.Add($step2DriverFullPath)
                         $step2DriverInfo = [ordered]@{
                             full_path   = $step2DriverFullPath
                             rel_forward = $step2DriverRelForward
@@ -2513,50 +2877,38 @@ function Invoke-OsClipboardRun {
             }
         }
 
-        # Step 2 of cleanup: ONLY clear OS clipboard when harness actually modified clipboard (sentinel or partial EmptyClipboard)
-        # AND still owns or session Firefox owns clipboard data; verify CountClipboardFormats==0 and empty text (OC3, OC7).
+        # Step 2 of cleanup: ONLY clear OS clipboard when harness actually touched clipboard (Touched == $true)
+        # Inspect owner & EmptyClipboard + CountClipboardFormats==0 atomically in single open; preserve unknown/external owner (OC3, OC7).
         if ($clipboardTouchState['Touched'] -eq $true) {
             try {
                 if ($null -eq $clipOps) {
                     $clipOps = if ($null -ne $InjectedClipboardOps) { $InjectedClipboardOps } else { Get-DefaultOsClipboardOps }
                 }
-                $preClearSnap = $null
-                try {
-                    $preClearSnap = Read-ClipOpsSnapshot -ClipOps $clipOps
-                } catch {
-                    $preClearSnap = $null
-                }
-                $externalTookOwnership = $false
-                if ($null -ne $preClearSnap -and ([int]$preClearSnap['format_count'] -gt 0)) {
-                    $preClearOwnerPid = [int]$preClearSnap['owner_pid']
-                    if ($preClearOwnerPid -gt 0 -and $preClearOwnerPid -ne $PID -and (-not $knownOwnedFirefoxPids.Contains($preClearOwnerPid))) {
-                        $externalTookOwnership = $true
-                    }
-                }
                 $externalWriterAlreadyDetected = ($null -ne $step1ReceiptBlock -and ($step1ReceiptBlock['case_error'] -ceq 'CLIPBOARD_WRITER_NOT_FIREFOX')) -or
                     ($null -ne $step2ReceiptBlock -and ($step2ReceiptBlock['case_error'] -ceq 'CLIPBOARD_WRITER_NOT_FIREFOX'))
-                if ($externalTookOwnership) {
+                $unknownWriterAlreadyDetected = ($null -ne $step1ReceiptBlock -and ($step1ReceiptBlock['case_error'] -ceq 'CLIPBOARD_OWNER_UNKNOWN')) -or
+                    ($null -ne $step2ReceiptBlock -and ($step2ReceiptBlock['case_error'] -ceq 'CLIPBOARD_OWNER_UNKNOWN'))
+                $atomicClearRes = Invoke-OsClipboardAtomicClear -ClipOps $clipOps -HarnessPid $PID -AllowedFirefoxPids @($knownOwnedFirefoxPids)
+                $clipboardCleanupAction = [string]$atomicClearRes['action']
+                $clipboardClearedVerified = [bool]$atomicClearRes['cleared_verified']
+                if ($clipboardCleanupAction -ceq 'cleared_and_verified') {
+                    # Cleaned and verified CountClipboardFormats == 0
+                } elseif ($clipboardCleanupAction -ceq 'skipped_unknown_owner') {
                     $clipboardClearedVerified = $false
-                    $clipboardCleanupAction = 'skipped_external_owner'
+                    if (-not $unknownWriterAlreadyDetected) {
+                        $cleanupOk = $false
+                        if ($null -eq $cleanupError) { $cleanupError = 'CLIPBOARD_OWNER_UNKNOWN_BEFORE_CLEAR' }
+                    }
+                } elseif ($clipboardCleanupAction -ceq 'skipped_external_owner') {
+                    $clipboardClearedVerified = $false
                     if (-not $externalWriterAlreadyDetected) {
                         $cleanupOk = $false
                         if ($null -eq $cleanupError) { $cleanupError = 'CLIPBOARD_OWNER_LOST_BEFORE_CLEAR' }
                     }
                 } else {
-                    & $clipOps.Clear
-                    $afterClearSnap = Read-ClipOpsSnapshot -ClipOps $clipOps
-                    $afterFmt = if ($null -ne $afterClearSnap['format_count']) { [int]$afterClearSnap['format_count'] } else { -1 }
-                    $afterVal = $afterClearSnap['text']
-                    $afterHasUni = [bool]$afterClearSnap['has_unicode_text']
-                    if ($afterFmt -eq 0 -and (-not $afterHasUni) -and [string]::IsNullOrEmpty($afterVal)) {
-                        $clipboardClearedVerified = $true
-                        $clipboardCleanupAction = 'cleared_and_verified'
-                    } else {
-                        $clipboardClearedVerified = $false
-                        $clipboardCleanupAction = 'clear_leftover_formats'
-                        $cleanupOk = $false
-                        if ($null -eq $cleanupError) { $cleanupError = 'CLIPBOARD_CLEAR_NOT_EMPTY' }
-                    }
+                    $clipboardClearedVerified = $false
+                    $cleanupOk = $false
+                    if ($null -eq $cleanupError) { $cleanupError = 'CLIPBOARD_CLEAR_NOT_EMPTY' }
                 }
             } catch {
                 $clipboardClearedVerified = $false
@@ -2576,31 +2928,39 @@ function Invoke-OsClipboardRun {
             }
         }
 
-        # Step 4 of cleanup: Delete ephemeral private drivers and directory, verifying complete absence on disk (OC4)
-        $privateDriverDeletedVerified = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $privateSubDirFull -ExplicitFilePaths $privateDriverPathsCreated.ToArray()
+        # Step 4 of cleanup: Delete ONLY ephemeral private dir/files actually created by THIS run (OC4, OC12)
+        if ((-not $privateSubDirCreated) -and ($privateDriverPathsCreated.Count -eq 0)) {
+            $privateDriverDeletedVerified = $true
+        } else {
+            $privateDriverDeletedVerified = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $privateSubDirFull -PrivateRootFull $privateRootFull -DirCreatedByRun $privateSubDirCreated -ExplicitFilePaths $privateDriverPathsCreated.ToArray()
+        }
         if (-not $privateDriverDeletedVerified) {
             $cleanupOk = $false
             if ($null -eq $cleanupError) { $cleanupError = 'PRIVATE_DRIVER_CLEANUP_FAILED' }
         }
 
-        # Step 5 of cleanup: Inventory, canary-scan, and remove run-created files in .playwright-cli/ (OC5)
+        # Step 5 of cleanup: Inventory & canary-scan .playwright-cli/ WITHOUT deleting any sink files (OC5, OC11)
         $cliSinkAudit = Complete-PlaywrightCliSinkAudit -RepoRoot $RepoRoot -PreInventory $cliSinkPreInventory -CanaryValues $canaryTerms
-        if ($cliSinkAudit['cleanup_delete_errors_count'] -gt 0 -or (-not $cliSinkAudit['sink_dir_valid'])) {
+        if ((-not $cliSinkPreInventory['valid']) -or (-not $cliSinkAudit['audit_ok']) -or (-not $cliSinkAudit['sink_dir_valid'])) {
             $cleanupOk = $false
-            if ($null -eq $cleanupError) { $cleanupError = 'CLI_SINK_CLEANUP_FAILED' }
-        }
-
-        # Step 6: Zero ephemeral per-run HMAC key from memory (OC6)
-        if ($null -ne $ephemeralHmacKey) {
-            [System.Array]::Clear($ephemeralHmacKey, 0, $ephemeralHmacKey.Length)
+            if ($null -eq $cleanupError) {
+                $cleanupError = if ($cliSinkAudit['audit_error']) { [string]$cliSinkAudit['audit_error'] } else { 'CLI_SINK_POSTINVENTORY_FAILED' }
+            }
+        } elseif ($cliSinkAudit['private_canary_detected'] -eq $true) {
+            $cleanupOk = $false
+            if ($null -eq $cleanupError) { $cleanupError = 'CLI_SINK_CANARY_DETECTED' }
+            if ($null -eq $caseError) { $caseError = 'CLI_SINK_CANARY_DETECTED' }
         }
     }
 
     $finishedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     $externalWriterInSteps = ($null -ne $step1ReceiptBlock -and ($step1ReceiptBlock['case_error'] -ceq 'CLIPBOARD_WRITER_NOT_FIREFOX')) -or
         ($null -ne $step2ReceiptBlock -and ($step2ReceiptBlock['case_error'] -ceq 'CLIPBOARD_WRITER_NOT_FIREFOX'))
-    $externalWriterSafelySkipped = ($clipboardCleanupAction -ceq 'skipped_external_owner') -and $externalWriterInSteps
-    $clipboardClearOk = if ($clipboardTouchState['Touched'] -eq $true) { ($clipboardClearedVerified -eq $true) -or $externalWriterSafelySkipped } else { $true }
+    $unknownWriterInSteps = ($null -ne $step1ReceiptBlock -and ($step1ReceiptBlock['case_error'] -ceq 'CLIPBOARD_OWNER_UNKNOWN')) -or
+        ($null -ne $step2ReceiptBlock -and ($step2ReceiptBlock['case_error'] -ceq 'CLIPBOARD_OWNER_UNKNOWN'))
+    $unownedSafelySkipped = (($clipboardCleanupAction -ceq 'skipped_external_owner') -and $externalWriterInSteps) -or
+        (($clipboardCleanupAction -ceq 'skipped_unknown_owner') -and $unknownWriterInSteps)
+    $clipboardClearOk = if ($clipboardTouchState['Touched'] -eq $true) { ($clipboardClearedVerified -eq $true) -or $unownedSafelySkipped } else { $true }
     $closeConditionOk = if ($sessionAttempted) { ($closeExit -eq 0) -and $cleanupOk -and $clipboardClearOk -and $privateDriverDeletedVerified } else { $cleanupOk -and $privateDriverDeletedVerified }
 
     $overallRunInvalidOccluded = ($step1ReceiptBlock['run_invalid_occluded'] -eq $true) -or
@@ -2616,14 +2976,16 @@ function Invoke-OsClipboardRun {
         'DRIVER_NONZERO_EXIT', 'DRIVER_OUTPUT_ERROR_HEADER', 'DRIVER_RESULT_MISSING_OR_INVALID',
         'DRIVER_RESULT_AMBIGUOUS', 'DRIVER_RESULT_NON_OBJECT', 'DRIVER_RESULT_UNCLASSIFIED',
         'INVALID_STEP_DRIVER_PAYLOAD', 'DOCUMENT_CHANGED', 'UNEXPECTED_URL',
-        'VIETQR_REQUEST_ESCAPED', 'VIETQR_ROUTE_NOT_PERSISTENT', 'VIETQR_ROUTE_NOT_TRIGGERED',
+        'VIETQR_REQUEST_ESCAPED', 'VIETQR_ROUTE_INCOMPLETE', 'VIETQR_ROUTE_NOT_PERSISTENT', 'VIETQR_ROUTE_NOT_TRIGGERED',
         'CLIPBOARD_READ_FAILED', 'CLIPBOARD_NOT_WRITTEN', 'CLIPBOARD_EMPTY',
         'CLIPBOARD_SEQUENCE_INVALID', 'CLIPBOARD_OWNER_UNKNOWN', 'CLIPBOARD_WRITER_NOT_FIREFOX',
         'CLIPBOARD_VALUE_MISMATCH', 'COHOST_TITLE_MISSING', 'COHOST_COUNTS_MISMATCH',
         'COHOST_FORBIDDEN_CONTENT'
     )
 
-    $anyInfraCollectionError = ($sessionAttempted -and ($openExit -ne 0)) -or
+    $cliSinkCleanForPass = ($cliSinkPreInventory['valid'] -eq $true) -and ($null -ne $cliSinkAudit) -and ($cliSinkAudit['audit_ok'] -eq $true) -and ($cliSinkAudit['private_canary_detected'] -ne $true)
+    $anyInfraCollectionError = (-not $cliSinkCleanForPass) -or
+        ($sessionAttempted -and ($openExit -ne 0)) -or
         (-not $closeConditionOk) -or
         (-not $cleanupOk) -or
         (-not $privateDriverDeletedVerified) -or
@@ -2779,17 +3141,24 @@ function Invoke-OsClipboardRun {
         }
     }
 
-    Write-Utf8NoBomSafe -FilePath $receiptFullPath -Content ($receiptObj | ConvertTo-Json -Depth 12)
+        Write-Utf8NoBomSafe -FilePath $receiptFullPath -Content ($receiptObj | ConvertTo-Json -Depth 12)
 
-    return [pscustomobject]@{
-        ExitCode = $exitCode
-        Receipt  = $receiptObj
+        return [pscustomobject]@{
+            ExitCode = $exitCode
+            Receipt  = $receiptObj
+        }
+    } finally {
+        # Outermost finally guarantees per-run ephemeral HMAC key zeroing even if inventory, cleanup, or receipt write throws (OC6)
+        if ($null -ne $ephemeralHmacKey) {
+            [System.Array]::Clear($ephemeralHmacKey, 0, $ephemeralHmacKey.Length)
+        }
     }
 }
 
-$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+if ($MyInvocation.InvocationName -ne '.') {
+    $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 
-try {
+    try {
     Import-OsClipboardHarnessHelpers `
         -GuardedRunPath (Join-Path $PSScriptRoot 'firefox_headed_guarded_run.ps1') `
         -TwophasePath (Join-Path $PSScriptRoot 'firefox_headed_guarded_twophase.ps1')
@@ -2886,6 +3255,7 @@ try {
         error   = $script:GuardErrorCode
         message = $script:GuardErrorMsg
     }
-    Write-Output ($failOut | ConvertTo-Json -Compress)
-    exit 1
+        Write-Output ($failOut | ConvertTo-Json -Compress)
+        exit 1
+    }
 }

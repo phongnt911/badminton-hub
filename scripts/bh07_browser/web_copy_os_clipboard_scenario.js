@@ -149,7 +149,14 @@ async page => {
     }
     const existing = ctx[VIETQR_GUARD_SYM];
     if (mustAlreadyExist) {
-      if (!existing || existing.installed !== true || existing.scope !== 'context' || existing.keptActive !== true) {
+      if (
+        !existing ||
+        existing.installed !== true ||
+        existing.scope !== 'context' ||
+        existing.keptActive !== true ||
+        !(existing.pendingReqs instanceof Set) ||
+        typeof existing.abortFailedCount !== 'number'
+      ) {
         throw new Error('Guard failed: persistent VietQR context route is not active');
       }
       return existing;
@@ -162,35 +169,82 @@ async page => {
       scope: 'context',
       pattern: VIETQR_ROUTE_PATTERN,
       routeAbortCount: 0,
+      abortFailedCount: 0,
       seenCount: 0,
       escapedCount: 0,
+      pendingReqs: new Set(),
       keptActive: true,
       abortedReqs: new WeakSet(),
     };
     ctx.on('request', req => {
       if (isVietqrRequest(req)) {
         guard.seenCount++;
+        guard.pendingReqs.add(req);
       }
     });
     ctx.on('requestfinished', req => {
-      if (isVietqrRequest(req) && !guard.abortedReqs.has(req)) {
-        guard.escapedCount++;
+      if (isVietqrRequest(req)) {
+        guard.pendingReqs.delete(req);
+        if (!guard.abortedReqs.has(req)) {
+          guard.escapedCount++;
+        }
       }
     });
     ctx.on('requestfailed', req => {
-      if (isVietqrRequest(req) && !guard.abortedReqs.has(req)) {
-        guard.escapedCount++;
+      if (isVietqrRequest(req)) {
+        guard.pendingReqs.delete(req);
+        if (!guard.abortedReqs.has(req)) {
+          guard.escapedCount++;
+        }
       }
     });
     await ctx.route(VIETQR_ROUTE_PATTERN, async route => {
-      guard.routeAbortCount++;
-      if (route && typeof route.request === 'function') {
-        guard.abortedReqs.add(route.request());
+      const req = (route && typeof route.request === 'function') ? route.request() : null;
+      if (req) {
+        guard.pendingReqs.add(req);
       }
-      await route.abort();
+      try {
+        await route.abort();
+        if (req) {
+          guard.abortedReqs.add(req);
+          guard.pendingReqs.delete(req);
+        }
+        guard.routeAbortCount++;
+      } catch (_) {
+        guard.abortFailedCount++;
+        if (req) {
+          guard.pendingReqs.delete(req);
+        }
+        guard.escapedCount++;
+      }
     });
     ctx[VIETQR_GUARD_SYM] = guard;
     return guard;
+  }
+
+  async function finalizeGuestVietqrBlock(guard, requireAtLeastOneAbort) {
+    for (let i = 0; i < 6 && guard.pendingReqs.size > 0; i++) {
+      await page.waitForTimeout(25);
+    }
+    const pendingCount = guard.pendingReqs.size;
+    if (guard.abortFailedCount > 0 || guard.escapedCount > 0) {
+      throw new Error('VietQR request escaped or route abort failed');
+    }
+    if (pendingCount > 0 || guard.seenCount !== guard.routeAbortCount) {
+      throw new Error('VietQR request counters incomplete (seen/abort/pending mismatch)');
+    }
+    if (requireAtLeastOneAbort && guard.routeAbortCount < 1) {
+      throw new Error('Expected at least one aborted https://img.vietqr.io/** request');
+    }
+    return {
+      route_scope: guard.scope,
+      route_kept_active_after_step: guard.keptActive,
+      route_abort_count: guard.routeAbortCount,
+      vietqr_seen_count: guard.seenCount,
+      vietqr_escaped_count: guard.escapedCount,
+      vietqr_pending_count: pendingCount,
+      vietqr_abort_failed_count: guard.abortFailedCount,
+    };
   }
 
   function escapeRegex(value) {
@@ -468,8 +522,8 @@ async page => {
         throw new Error('Guest A own-fee mismatch: expected due=100000, paid=0, outstanding=100000');
       }
 
-      if (guestGuard.escapedCount > 0) {
-        throw new Error('VietQR request escaped context route block');
+      if (guestGuard.escapedCount > 0 || guestGuard.abortFailedCount > 0) {
+        throw new Error('VietQR request escaped context route block or abort failed');
       }
       if (guestGuard.routeAbortCount < 1) {
         throw new Error('Expected at least one aborted https://img.vietqr.io/** request');
@@ -513,9 +567,7 @@ async page => {
         throw new Error('Document timeOrigin changed unexpectedly during guest_copy_account');
       }
 
-      if (guestGuard.escapedCount > 0) {
-        throw new Error('VietQR request escaped context route block during guest_copy_account');
-      }
+      const step1VietqrBlock = await finalizeGuestVietqrBlock(guestGuard, true);
 
       return {
         ok: true,
@@ -528,14 +580,8 @@ async page => {
         expected_info_matched: true,
         manual_notice_verified: true,
         payment_not_submitted: true,
-        abort_count: guestGuard.routeAbortCount,
-        vietqr_block: {
-          route_scope: guestGuard.scope,
-          route_kept_active_after_step: guestGuard.keptActive,
-          route_abort_count: guestGuard.routeAbortCount,
-          vietqr_seen_count: guestGuard.seenCount,
-          vietqr_escaped_count: guestGuard.escapedCount,
-        },
+        abort_count: step1VietqrBlock.route_abort_count,
+        vietqr_block: step1VietqrBlock,
         recorded_console_summary: consoleSummary,
       };
     }
@@ -578,9 +624,7 @@ async page => {
     );
 
     const docOriginFinal = await assertGuestStep2Continuity();
-    if (guestStep2Guard.escapedCount > 0) {
-      throw new Error('VietQR request escaped context route block during guest_copy_reference');
-    }
+    const step2VietqrBlock = await finalizeGuestVietqrBlock(guestStep2Guard, false);
     return {
       ok: true,
       step: STEP,
@@ -589,14 +633,8 @@ async page => {
       url_origin: expectedBase.origin,
       session_id: SESSION_ID,
       payment_not_submitted: true,
-      abort_count: guestStep2Guard.routeAbortCount,
-      vietqr_block: {
-        route_scope: guestStep2Guard.scope,
-        route_kept_active_after_step: guestStep2Guard.keptActive,
-        route_abort_count: guestStep2Guard.routeAbortCount,
-        vietqr_seen_count: guestStep2Guard.seenCount,
-        vietqr_escaped_count: guestStep2Guard.escapedCount,
-      },
+      abort_count: step2VietqrBlock.route_abort_count,
+      vietqr_block: step2VietqrBlock,
       recorded_console_summary: consoleSummary,
     };
   } catch (err) {
