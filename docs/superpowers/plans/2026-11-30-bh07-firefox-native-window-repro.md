@@ -20,6 +20,7 @@ Continuation of [17/11 plan](2026-11-17-bh07-firefox-headed-input.md) and [runti
 - [x] Controlled occlusion experiment (owner approved 30/11): occluded 8/8 FAIL where tracking not disabled, unoccluded 2/2 PASS, occluded + tracking disabled 2/2 PASS. [Report](../../reviews/bh07/firefox_occlusion_runtime_20261130.md), [review](../../reviews/bh07/firefox_occlusion_runtime_review_20261130.md).
 - [x] Harness correction (owner approved 30/11): guarded wrapper `56f7f8a`, precondition and pref_off modes; offline controls 23/23.
 - [x] Lifecycle phase 1 `prepare_offline` in default headed Firefox under precondition: PASS, offline DB gate PASS ([runtime](../../reviews/bh07/firefox_lifecycle_p1_runtime_20261201.md)).
-- [ ] Two-phase same-session harness extension (inter-phase DB gate, payload handoff without publishing raw output), then full lifecycle/offline/retry. AGY max 2 correction rounds, Codex xhigh review.
+- [x] Two-phase same-session harness `2266d52` and one full lifecycle/offline/retry run in default headed Firefox: PASS ([runtime](../../reviews/bh07/firefox_lifecycle_2p_runtime_20261201.md)). Machine handoff: [machine_handoff_20261201](../../reviews/bh07/machine_handoff_20261201.md).
+- [ ] Repeat on another machine / independent QA; Firefox clipboard; pref_off runtime.
 
 Limits unchanged: expired local anon key (renewal policy-blocked) ⇒ no-submit UI only, no Guest authorization/lifecycle acceptance. No app/backend/schema change, no main merge/deploy/pilot/BH-08, no risk acceptance. Full V2/V2b/BH-07/V8 remains unaccepted.

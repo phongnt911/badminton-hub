@@ -1,0 +1,15 @@
+{
+  "captured_at_utc": "2026-12-01T00:31:18.7732514Z",
+  "observer": "orchestrator, after run script finished",
+  "containers_final": [
+    "bh07-android-kong=exited",
+    "bh07-android-rest=exited",
+    "bh07-android-auth=exited",
+    "bh07-android-db=exited"
+  ],
+  "port_8088_listening": false,
+  "ms_playwright_firefox_processes": 0,
+  "playwright_cli_list": "(no browsers)",
+  "fixture": "firefox-r3 removed and verified absent",
+  "unpublished": "phase2 composite driver kept only in ignored .build (contains test credentials from repo source and fixture ids)"
+}

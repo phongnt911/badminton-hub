@@ -1,0 +1,11 @@
+{"public_tables": 21, "public_rows": 94, "auth_refresh_seq": 99, "sha256": "1f39c0e3f329b3ef3c60b96839cdacceced647f9758a8e89b8019f216a668785"}
+{"label": "firefox-r3", "seed": "PASS", "session_id": "<redacted fixture uuid>"}
+served_mismatch=0
+twophase_exit=0
+{"label": "firefox-r3", "cleanup": "PASS"}
+cleanup_exit=0
+{"public_tables": 21, "public_rows": 94, "auth_refresh_seq": 100, "sha256": "c48f2a0a6f723c50672832bc477e7f17a3a62a40f1cc6a615ef1a1106e7e5843"}
+bh07-android-kong=exited
+bh07-android-rest=exited
+bh07-android-auth=exited
+bh07-android-db=exited

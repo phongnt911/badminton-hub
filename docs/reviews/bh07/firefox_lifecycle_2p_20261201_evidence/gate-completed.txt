@@ -1,0 +1,29 @@
+{
+  "contract": "guarded_gate_log_v1",
+  "action": "completed",
+  "timed_out": false,
+  "cleanup_ok": true,
+  "exit_code": 0,
+  "raw_byte_length": 396,
+  "raw_output_sha256": "7e714c32ed0dc8b03e0f238312aed03f318c7af0be85653cfd01477e629b029d",
+  "gate_ok": true,
+  "gate_error": null,
+  "stdout_normalized": {
+    "label": "firefox-r3",
+    "stage": "completed",
+    "db_gate": "PASS",
+    "lifecycle": "completed",
+    "version": 3,
+    "billing_input_version": 3,
+    "players_present": 2,
+    "revision_count": 1,
+    "charge_count": 2,
+    "charge_total": 200000,
+    "completed_audits": 1,
+    "complete_operations": 1,
+    "exact_request_operations": 1,
+    "exact_request_audits": 1,
+    "payments": 0,
+    "billing_current": true
+  }
+}

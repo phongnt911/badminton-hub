@@ -1,0 +1,16 @@
+{
+  "public_equal": true,
+  "schema_equal": true,
+  "roles_equal": true,
+  "other_sequences_equal": true,
+  "public_tables": 21,
+  "public_rows": 94,
+  "auth_refresh_sequence": [
+    99,
+    100
+  ],
+  "raw_file_sha256_before": "5c1dd4c6477502a8e6375b8aacefc093c95da7bde6d8ed69d1d7071f7264bc0e",
+  "raw_file_sha256_after": "7c46a0a620edc7e0a38d1afbbc6c15595c02fbc875876c2b6c8988940557af96",
+  "method": "capture_fingerprint via docker exec bh07-android-db; section comparison",
+  "auth_delta_note": "before/after comparison only; delta is consistent with the single Owner login in the driver but was not tied to a specific Auth event"
+}

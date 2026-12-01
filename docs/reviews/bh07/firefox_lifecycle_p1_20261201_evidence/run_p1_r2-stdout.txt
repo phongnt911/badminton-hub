@@ -1,4 +1,4 @@
 {"public_tables": 21, "public_rows": 94, "auth_refresh_seq": 98, "sha256": "033af7d4b349b24c0261948d845f0a6addbd78d73f444c43e0890eaf58c9b20c"}
-{"label": "firefox-r2", "seed": "PASS", "session_id": "3b6f2bb4-bca9-4026-a636-42f10629388e"}
+{"label": "firefox-r2", "seed": "PASS", "session_id": "<redacted fixture uuid>"}
 served_mismatch=0
 guarded_exit=0
