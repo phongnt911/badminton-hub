@@ -1,0 +1,9 @@
+{
+  "occluder_sha256": "6b74de76590467f2039a6000115a7eed39d98d25881ac2acdfc8d42e92acbb41",
+  "occluder_pid": 20264,
+  "alive_before_harness": true,
+  "started_utc": "2026-12-01T04:57:46.3777211Z",
+  "alive_after_harness": true,
+  "stopped_exited": true,
+  "stopped_utc": "2026-12-01T04:58:27.9744893Z"
+}
