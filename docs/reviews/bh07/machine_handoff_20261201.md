@@ -1,0 +1,64 @@
+# Bàn giao sang máy khác — 01/12/2026
+
+Chủ dự án yêu cầu soạn tài liệu để tiếp tục trên máy khác. Ủy quyền commit/push nhánh `feat/bh07-completion-local` để đồng bộ (10/11) vẫn áp dụng; không phải phê duyệt merge main, deploy, pilot hay BH-08. **Toàn V2/V2b/BH-07/V8 chưa nghiệm thu.**
+
+## 1. Trạng thái mang theo (30/11–01/12)
+
+Điều phối: Claude Code; người triển khai: AGY CLI; người review: Codex CLI. Chi tiết từng mốc ở đầu `AGENTS.md`.
+
+| Mốc | Kết quả | Tài liệu |
+|---|---|---|
+| Observer cửa sổ native + runner tái hiện | Đạt offline (Codex R4) | [runtime không che](firefox_native_repro_runtime_20261130.md) |
+| Thí nghiệm che cửa sổ | Che ⇒ stall Firefox headed (8/8 FAIL), bỏ che hoặc tắt occlusion tracking ⇒ PASS | [occlusion](firefox_occlusion_runtime_20261130.md) |
+| Harness guard 1 pha `56f7f8a` | Đạt offline sau Codex sửa GH13/GH14 | [review R4](firefox_headed_guarded_review_r4_20261201.md) |
+| Lifecycle pha 1, Firefox headed mặc định | PASS (lần 3; 2 lần đầu bị guard từ chối vì không foreground) | [pha 1](firefox_lifecycle_p1_runtime_20261201.md) |
+| Harness 2 pha cùng session `2266d52` | Codex sửa trực tiếp TP1/TP2/TP8/TP10 sau 2 vòng AGY | [review R3](firefox_headed_twophase_review_r3_20261201.md) |
+| Lifecycle 2 pha đầy đủ, Firefox headed mặc định | **PASS** một lượt: gate offline 0 và completed đúng 1 operation/audit cho request; cùng document | [2 pha](firefox_lifecycle_2p_runtime_20261201.md) |
+
+**Review báo cáo 2 pha:** Codex xhigh Đạt sau L21–L24 (kiểm lại 3 lần, xem cuối [review 2 pha](firefox_lifecycle_2p_runtime_review_20261201.md)). Không còn việc dở trong vòng điều phối hiện tại.
+
+**Còn NOT RUN / mở:** Firefox clipboard; mode `pref_off` chạy thật; QA trình duyệt độc lập (mọi runtime trên do điều phối viên chạy); Safari/native/mobile; staging/production; các quyết định V2b/V3/V5/V7 trong [ma trận](bh07_completion_status_20261110.md). Giới hạn đã khai: harness TP1 (document đổi đúng lúc click ⇒ POST có thể tới fixture trước khi oracle báo FAIL).
+
+## 2. Quy định điều phối hiện hành
+
+- AGY: `agy --model gemini-4-hydrogen-xhigh --effort xhigh --mode accept-edits --print-timeout 0 --settings <file> "--print=<prompt>"`. Prompt phải gắn vào `--print=`. Chế độ không tương tác tự chặn mọi lệnh shell/đọc file ngoài allowlist: cấp đúng lệnh qua `--settings` (`{"permissions":{"allow":["command(<lệnh>)","read_file(<file>)"]}}`), tiếp tục bằng `-c`. Không dùng `--dangerously-skip-permissions`.
+- **AGY sửa tối đa 2 vòng** mỗi gói (từ 01/12). Sau đó Codex sửa trực tiếp phần còn lại theo ủy quyền, ghi rõ không độc lập; rủi ro chấp nhận phải hỏi chủ dự án.
+- Codex review: `codex exec -m gpt-6.2-sol -c 'model_reasoning_effort="xhigh"' --sandbox workspace-write -` (prompt qua stdin). Mặc định chạy effort thấp/none nên luôn truyền cờ. Sandbox Codex không khởi chạy được `pwsh`: điều phối viên chạy controls và đưa đường dẫn log cho Codex.
+- Firefox headed chỉ chạy khi chủ dự án **không thao tác trên máy Windows** (chỉ nhắn qua remote); nếu không, guard trả `PRECONDITION_FAILED/NOT_FOREGROUND` và không chạy driver.
+
+## 3. Thiết lập máy mới
+
+```powershell
+git fetch origin
+git switch feat/bh07-completion-local
+git pull --ff-only origin feat/bh07-completion-local
+npx skills experimental_install   # tạo lại junction .claude/skills từ skills-lock.json
+```
+
+Công cụ máy cũ (đối chiếu phiên bản): Flutter 3.47.9, Docker 29.9.3, Python 3.15.0, Node v26.13.0, PowerShell 7.6.6, `@playwright/cli` 0.1.22 cài global (`npm i -g @playwright/cli@0.1.22`) với trình duyệt Playwright Firefox `firefox-1553`, codex-cli 0.169.0 (đăng nhập ChatGPT), agy 1.5.10 (kiểm `agy models` có `gemini-4-hydrogen-xhigh`). Bộ controls offline chạy được ngay sau khi có PowerShell 7:
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_browser/firefox_native_controls.ps1          # 16/16
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_guarded_controls.ps1  # 23/23
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_twophase_controls.ps1 # 16/16
+```
+
+Ghi nhận máy cũ: pwsh từng crash ngẫu nhiên một lần (`0xC0000005`) khi chạy guarded controls; chạy lại thì PASS.
+
+## 4. Không đi theo Git — phải tạo lại
+
+`.build/` bị Git bỏ qua: stack Supabase local `bh07-android-*`, cấu hình riêng `.build/android-local-private/` (JWT secret, mật khẩu DB), anon key, bản build web, fixture receipt, log thô. **Không chép secret qua kênh khác.** Tạo mới trên máy mới bằng các script đã lưu trong [machine_handoff_20261201_tools](machine_handoff_20261201_tools/) (đường dẫn đã chuyển sang tương đối, chạy từ gốc repo, không chứa secret):
+
+1. `python -I docs/reviews/bh07/machine_handoff_20261201_tools/setup_android_local_stack.py` — dựng 4 container `bh07-android-{db,auth,rest,kong}` trên network nội bộ, sinh secret mới vào `.build/android-local-private/`, áp toàn bộ `supabase/migrations`, seed `scripts/bh07_http/seed.sql` và UI seed, ghi `.build/android-local-runtime/flutter-local.json`. Chỉ chạy khi chưa có container/network cùng tên. Anon key do script này sinh chỉ sống 2 giờ.
+2. `python -I docs/reviews/bh07/machine_handoff_20261201_tools/renew_local_anon.py` — gia hạn anon key 24 giờ cho stack **local** (chủ dự án đã duyệt 30/11), cập nhật Kong + `flutter-local.json`, sao lưu bản cũ, chỉ in sha12. Khởi động lại Kong sau khi chạy (Kong đọc cấu hình lúc start).
+3. `flutter build web --profile --dart-define-from-file=.build/android-local-runtime/flutter-local.json`, rồi phục vụ `python -I -m http.server 8088 --bind 127.0.0.1 --directory build/web`. Sau build, khôi phục các file plugin registrant nếu chỉ đổi xuống dòng (`git checkout -- linux/flutter macos/Flutter/GeneratedPluginRegistrant.swift windows/flutter`).
+4. Fingerprint DB trước/sau: `python -I docs/reviews/bh07/machine_handoff_20261201_tools/db_fingerprint.py <out.json>`.
+
+Baseline DB máy mới sẽ do seed tạo lại; ghi baseline mới (số bảng/dòng, Auth sequence) thay vì so với 21/94/Auth 100 của máy cũ. Mẫu chạy lifecycle 2 pha trọn gói (seed fixture → serve → harness → cleanup → tắt stack): [run_2p_r3.ps1](firefox_lifecycle_2p_20261201_evidence/run_2p_r3.ps1) (dùng nhãn fixture chưa có receipt; trên máy mới `.build/web-lifecycle-20261113/` trống nên `firefox-r1..r3` đều dùng lại được).
+
+## 5. Bước tiếp đề xuất
+
+1. Lặp lại lifecycle 2 pha trên máy mới (một máy khác giúp loại trừ yếu tố riêng của máy cũ), lý tưởng do người không tham gia sửa harness chạy để có QA độc lập.
+2. Firefox clipboard và `pref_off` nếu chủ dự án cần; sau đó đối chiếu ma trận BH-07 để chọn cổng tiếp theo.
+
+Không tiếp tục process/job ID của máy cũ. Giữ nguyên byte các evidence lịch sử.
