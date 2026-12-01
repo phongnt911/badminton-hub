@@ -158,11 +158,13 @@ function Import-OsClipboardAllFunctions {
         'Test-PositiveFiniteNumber', 'Invoke-GuardedRunCodeStage', 'New-UnrunPhaseReceipt'
     )
     Import-ScriptFunctionsFromAst -ScriptPath $osClipPath -FunctionNames @(
-        'Initialize-OsClipboardWin32Type', 'Get-DefaultOsClipboardOps',
-        'Read-ExpectedReceiverConfig', 'New-OsClipboardStepDriverBytes',
+        'Initialize-OsClipboardWin32Type', 'Get-DefaultOsClipboardOps', 'Get-BytesHmac12Hex',
+        'Read-ExpectedReceiverConfig', 'Read-ClipOpsSnapshot', 'New-OsClipboardStepDriverBytes',
         'Test-CohostClipboardOracle', 'Test-GuestClipboardOracle',
         'Test-OsClipboardDriverPayload', 'New-UnrunClipboardBlock',
-        'New-UnrunOsClipboardStepReceipt', 'Invoke-OsClipboardStep', 'Invoke-OsClipboardRun'
+        'New-UnrunOsClipboardStepReceipt', 'Remove-VerifiedPrivateRunArtifacts',
+        'Get-PlaywrightCliSinkInventory', 'Complete-PlaywrightCliSinkAudit',
+        'Invoke-OsClipboardStep', 'Invoke-OsClipboardRun'
     )
 }
 
@@ -272,50 +274,260 @@ function New-MockOsClipWorkspace {
 }
 
 function New-MockClipboardAdapter {
-    param([uint64]$InitialSeq = 100)
+    param(
+        [uint64]$InitialSeq = 100,
+        [string]$PreExistingText = $null,
+        [int]$PreExistingOwnerPid = 0,
+        [int]$PreExistingFormatCount = 0
+    )
+    $initFmtCount = if ($PreExistingFormatCount -gt 0) {
+        $PreExistingFormatCount
+    } elseif ($null -ne $PreExistingText) {
+        1
+    } else {
+        0
+    }
     $state = [hashtable]::Synchronized(@{
-        Text          = $null
-        Seq           = $InitialSeq
-        SetCalls      = 0
-        GetCalls      = 0
-        ClearCalls    = 0
-        ThrowOnGet    = $false
-        ThrowOnSeq    = $false
-        ThrowOnSet    = $false
-        ThrowOnClear  = $false
-        StickyOnClear = $false
-        FailAfterSet  = $false
+        Text                       = $PreExistingText
+        Seq                        = $InitialSeq
+        OwnerHwnd                  = if ($PreExistingOwnerPid -gt 0) { ('0x{0:X8}' -f $PreExistingOwnerPid) } else { '0x00000000' }
+        OwnerPid                   = $PreExistingOwnerPid
+        FormatCount                = $initFmtCount
+        HasUnicodeText             = ($null -ne $PreExistingText)
+        HarnessPid                 = $PID
+        HarnessOwnerHwnd           = '0x00001100'
+        RequireNonNullOwner        = $true
+        SimulateNullOwner          = $false
+        PartialWriteFailAfterEmpty = $false
+        SetCalls                   = 0
+        GetCalls                   = 0
+        ClearCalls                 = 0
+        DisposeCalls               = 0
+        ThrowOnGet                 = $false
+        ThrowOnSeq                 = $false
+        ThrowOnSet                 = $false
+        ThrowOnClear               = $false
+        StickyOnClear              = $false
+        StickyNonTextFormat        = $false
+        FailAfterSet               = $false
+        EventLog                   = [System.Collections.Generic.List[string]]::new()
     })
     $ops = [ordered]@{
+        GetSnapshot = {
+            $state.GetCalls++
+            [void]$state.EventLog.Add('GetSnapshot')
+            if ($state.ThrowOnGet) { throw 'Simulated clipboard GetText error' }
+            if ($state.ThrowOnSeq) { throw 'Simulated GetClipboardSequenceNumber error' }
+            return [ordered]@{
+                text             = $state.Text
+                has_unicode_text = [bool]$state.HasUnicodeText
+                format_count     = [int]$state.FormatCount
+                sequence         = [uint64]$state.Seq
+                owner_hwnd       = [string]$state.OwnerHwnd
+                owner_pid        = [int]$state.OwnerPid
+            }
+        }.GetNewClosure()
         GetText = {
             $state.GetCalls++
+            [void]$state.EventLog.Add('GetText')
             if ($state.ThrowOnGet) { throw 'Simulated clipboard GetText error' }
             return $state.Text
         }.GetNewClosure()
         SetText = {
             param([string]$Value)
             $state.SetCalls++
+            [void]$state.EventLog.Add('SetText')
             if ($state.ThrowOnSet) { throw 'Simulated clipboard SetText error' }
-            $state.Text = if ($state.FailAfterSet) { 'WRONG_SENTINEL_READBACK' } else { $Value }
+            if ($state.SimulateNullOwner) {
+                $ex = [System.InvalidOperationException]::new('Simulated CLIPBOARD_OWNER_HWND_NULL before EmptyClipboard')
+                $ex.Data['ClipboardModified'] = $false
+                throw $ex
+            }
+            $state.Text = $null
+            $state.HasUnicodeText = $false
+            $state.FormatCount = 0
+            $state.OwnerHwnd = $state.HarnessOwnerHwnd
+            $state.OwnerPid = $state.HarnessPid
             $state.Seq++
+            if ($state.PartialWriteFailAfterEmpty) {
+                $ex = [System.ComponentModel.Win32Exception]::new(6, 'Simulated SetClipboardData failure after EmptyClipboard')
+                $ex.Data['ClipboardModified'] = $true
+                throw $ex
+            }
+            $state.Text = if ($state.FailAfterSet) { 'WRONG_SENTINEL_READBACK' } else { $Value }
+            $state.HasUnicodeText = $true
+            $state.FormatCount = 1
+            $state.Seq++
+            return [ordered]@{
+                clipboard_modified = $true
+                owner_hwnd         = $state.HarnessOwnerHwnd
+                owner_pid          = $state.HarnessPid
+                sequence           = [uint64]$state.Seq
+            }
         }.GetNewClosure()
         Clear   = {
             $state.ClearCalls++
+            [void]$state.EventLog.Add('Clear')
             if ($state.ThrowOnClear) { throw 'Simulated clipboard Clear error' }
-            if (-not $state.StickyOnClear) {
+            if ($state.StickyNonTextFormat) {
                 $state.Text = $null
+                $state.HasUnicodeText = $false
+                $state.FormatCount = 1
+            } elseif (-not $state.StickyOnClear) {
+                $state.Text = $null
+                $state.HasUnicodeText = $false
+                $state.FormatCount = 0
             }
+            $state.OwnerHwnd = $state.HarnessOwnerHwnd
+            $state.OwnerPid = $state.HarnessPid
             $state.Seq++
         }.GetNewClosure()
         GetSeq  = {
             if ($state.ThrowOnSeq) { throw 'Simulated GetClipboardSequenceNumber error' }
             return [uint64]$state.Seq
         }.GetNewClosure()
+        Dispose = {
+            $state.DisposeCalls++
+            [void]$state.EventLog.Add('Dispose')
+        }.GetNewClosure()
     }
     return [pscustomobject]@{
         State = $state
         Ops   = $ops
     }
+}
+
+function Set-MockClipboardWrite {
+    param(
+        $Adapter,
+        [string]$Text,
+        [int]$OwnerPid = 7001,
+        [string]$OwnerHwnd = '',
+        [uint64]$DeltaSeq = 1,
+        [bool]$ZeroSeq = $false
+    )
+    $Adapter.State.Text = $Text
+    $Adapter.State.HasUnicodeText = ($null -ne $Text)
+    $Adapter.State.FormatCount = if ($null -ne $Text) { 1 } else { 0 }
+    $Adapter.State.OwnerPid = $OwnerPid
+    $Adapter.State.OwnerHwnd = if (-not [string]::IsNullOrWhiteSpace($OwnerHwnd)) {
+        $OwnerHwnd
+    } elseif ($OwnerPid -gt 0) {
+        ('0x{0:X8}' -f $OwnerPid)
+    } else {
+        '0x00000000'
+    }
+    if ($ZeroSeq) {
+        $Adapter.State.Seq = 0UL
+    } else {
+        $Adapter.State.Seq = ([uint64]$Adapter.State.Seq + [uint64]$DeltaSeq)
+    }
+}
+
+function Invoke-Win32SeamChildProbe {
+    param(
+        [string]$HarnessPath,
+        [string]$ScratchDir,
+        [string]$Tag,
+        [string]$PowerShellProbeBody
+    )
+    $harnessText = [System.IO.File]::ReadAllText($HarnessPath, [System.Text.UTF8Encoding]::new($false, $true))
+    $mCs = [regex]::Match($harnessText, '(?s)\$src\s*=\s*@''\r?\n(.*?)\r?\n''@')
+    if (-not $mCs.Success) {
+        throw "Could not extract Win32Clipboard C# source from $HarnessPath"
+    }
+    $simCs = @'
+
+public sealed class Bh07Oc1SimWin32 : Bh07OsClipboard.IClipboardWin32Api {
+    public bool FailCreateWindow = false;
+    public System.IntPtr NextHwnd = new System.IntPtr(0x1100);
+    public System.IntPtr ActiveOpenHwnd = System.IntPtr.Zero;
+    public System.IntPtr CurrentOwner = new System.IntPtr(0x2200);
+    public uint Sequence = 100;
+    public bool HasUnicode = true;
+    public int FormatCount = 1;
+    public string StoredText = "USER_CLIPBOARD_OC1_INTACT";
+    public int EmptyCalls = 0;
+    public bool UnlockReturns = true;
+    public int UnlockErr = 0;
+    public bool CloseReturns = true;
+    public int CloseErr = 0;
+    public bool FailZeroGlobalSize = false;
+    public bool OmitNulTerminator = false;
+    public bool FailClear = false;
+    public uint GetLastErrorCode = 0;
+    public System.Collections.Generic.List<string> Trace = new System.Collections.Generic.List<string>();
+
+    public int LastError() { return (int)GetLastErrorCode; }
+    public uint GetClipboardSequenceNumber() { return Sequence; }
+    public System.IntPtr CreateMessageOwnerWindow() {
+        Trace.Add("CreateMessageOwnerWindow");
+        if (FailCreateWindow) { GetLastErrorCode = 1400; return System.IntPtr.Zero; }
+        return NextHwnd;
+    }
+    public bool DestroyMessageOwnerWindow(System.IntPtr hwnd) { Trace.Add("DestroyMessageOwnerWindow"); return true; }
+    public bool OpenClipboard(System.IntPtr hwndNewOwner) {
+        Trace.Add("OpenClipboard:" + hwndNewOwner.ToInt64());
+        ActiveOpenHwnd = hwndNewOwner;
+        return true;
+    }
+    public bool CloseClipboard() {
+        Trace.Add("CloseClipboard");
+        if (!CloseReturns) { GetLastErrorCode = (uint)CloseErr; return false; }
+        ActiveOpenHwnd = System.IntPtr.Zero;
+        return true;
+    }
+    public bool EmptyClipboard() {
+        EmptyCalls++;
+        Trace.Add("EmptyClipboard");
+        if (FailClear) { GetLastErrorCode = 5; return false; }
+        CurrentOwner = ActiveOpenHwnd;
+        StoredText = null;
+        HasUnicode = false;
+        FormatCount = 0;
+        Sequence++;
+        return true;
+    }
+    public System.IntPtr GetClipboardOwner() { return CurrentOwner; }
+    public uint GetWindowThreadProcessId(System.IntPtr hwnd, out uint pid) {
+        pid = (uint)(hwnd == NextHwnd ? 5555 : (hwnd != System.IntPtr.Zero ? 4444 : 0));
+        return pid != 0 ? 1u : 0u;
+    }
+    public int CountClipboardFormats() { GetLastErrorCode = 0; return FormatCount; }
+    public bool IsClipboardFormatAvailable(uint format) { return format == 13 && HasUnicode; }
+    public byte[] ReadUnicodeRawBytes() {
+        if (!HasUnicode || FailZeroGlobalSize) { return new byte[0]; }
+        var body = System.Text.Encoding.Unicode.GetBytes(StoredText ?? "");
+        if (OmitNulTerminator) { return body; }
+        var buf = new byte[body.Length + 2];
+        System.Buffer.BlockCopy(body, 0, buf, 0, body.Length);
+        return buf;
+    }
+    public bool CheckUnlockResult(out int err) { err = UnlockErr; return UnlockReturns; }
+    public bool SetUnicodeTextBytes(byte[] utf16WithNul) {
+        Trace.Add("SetClipboardData");
+        if (CurrentOwner == System.IntPtr.Zero) { GetLastErrorCode = 1418; return false; }
+        StoredText = System.Text.Encoding.Unicode.GetString(utf16WithNul).TrimEnd('\0');
+        HasUnicode = true;
+        FormatCount = 1;
+        Sequence++;
+        return true;
+    }
+}
+'@
+    $combinedCs = $mCs.Groups[1].Value + "`r`n" + $simCs
+    $csPath = Join-Path $ScratchDir ("win32-$Tag.cs")
+    $psPath = Join-Path $ScratchDir ("win32-$Tag.ps1")
+    [System.IO.File]::WriteAllText($csPath, $combinedCs, [System.Text.UTF8Encoding]::new($false))
+    $scriptText = @"
+`$ErrorActionPreference = 'Stop'
+`$csSrc = [System.IO.File]::ReadAllText('$($csPath.Replace("'", "''"))', [System.Text.UTF8Encoding]::new(`$false, `$true))
+Add-Type -TypeDefinition `$csSrc -Language CSharp | Out-Null
+$PowerShellProbeBody
+"@
+    [System.IO.File]::WriteAllText($psPath, $scriptText, [System.Text.UTF8Encoding]::new($false))
+    $pwshExe = (Get-Process -Id $PID).Path
+    return (Invoke-BoundedProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $psPath) -WorkDir $ScratchDir -TimeoutMs 15000)
 }
 
 function New-ValidCohostClipboardText {
@@ -461,7 +673,7 @@ try {
 
         foreach ($uc in $unhealthyCases) {
             $ws = New-MockOsClipWorkspace -Name "ws-pre-$($uc.Name)"
-            $clip = New-MockClipboardAdapter
+            $clip = New-MockClipboardAdapter -PreExistingText 'USER_PREEXISTING_CLIPBOARD_KEEP' -PreExistingOwnerPid 4444
             $state = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
             $cliLog = [System.Collections.Generic.List[string]]::new()
             $driverStarted = @{ Value = $false }
@@ -485,8 +697,10 @@ try {
             Assert-Equal $res.Receipt['verdict'] 'PRECONDITION_FAILED' "precondition '$($uc.Name)' verdict"
             Assert-Equal $driverStarted.Value $false "precondition '$($uc.Name)' never launches driver"
             Assert-Equal $clip.State.SetCalls 0 "precondition '$($uc.Name)' never sets sentinel before step"
-            Assert-True ($clip.State.ClearCalls -ge 1) "precondition '$($uc.Name)' still clears clipboard in finally"
-            Assert-Equal $res.Receipt['clipboard_cleared_verified'] $true "precondition '$($uc.Name)' clipboard_cleared_verified=true"
+            Assert-Equal $clip.State.ClearCalls 0 "precondition '$($uc.Name)' does NOT clear untouched user clipboard"
+            Assert-Equal $clip.State.Text 'USER_PREEXISTING_CLIPBOARD_KEEP' "precondition '$($uc.Name)' preserves user clipboard"
+            Assert-Equal $res.Receipt['clipboard_cleared_verified'] $null "precondition '$($uc.Name)' clipboard_cleared_verified=null"
+            Assert-Equal $res.Receipt['clipboard_cleanup_action'] 'skipped_untouched' "precondition '$($uc.Name)' clipboard_cleanup_action=skipped_untouched"
             Assert-Equal ($cliLog -join ',') 'open,close' "precondition '$($uc.Name)' calls open then close"
             Assert-True ($res.Receipt['steps']['step1']['precondition']['reasons'] -contains $uc.Reason) "reason includes $($uc.Reason)"
         }
@@ -496,7 +710,7 @@ try {
         $clipS2 = New-MockClipboardAdapter
         $stS2 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $s2Started = @{ Value = $false }
-        $s1PassJson = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = 1764527890123.5; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1PassJson = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = 1764527890123.5; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $s1DrvFile = Join-Path $scratchDir 's2pre-s1.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1PassJson'`r`n" | Set-Content -LiteralPath $s1DrvFile -Encoding UTF8
 
@@ -508,8 +722,7 @@ try {
                 param($Ar, $W)
                 $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                 if ($fn -like '*step1-guest-account*') {
-                    $clipS2.State.Text = '0123456789'
-                    $clipS2.State.Seq++
+                    Set-MockClipboardWrite -Adapter $clipS2 -Text '0123456789' -OwnerPid 7001
                     return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1DrvFile) -WorkDir $W)
                 }
                 $s2Started.Value = $true
@@ -539,7 +752,7 @@ try {
             -RepoRoot $wsDur.Root -Mode 'cohost_copy' -Label 'dur-occ' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 600 -ClipboardPollIntervalMs 50 -DryRun:$false `
             -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stDur.Opened = $true; $stDur.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stDur.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stDur.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-            -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipDur.State.Text = $chValidText; $clipDur.State.Seq++; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrvFile) -WorkDir $W) }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipDur -Text $chValidText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrvFile) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stDur `
             -InjectedObserverRunner ({ param($St) if ($St -ceq 'during_probe') { return (New-MockObserverSample -StageName 'during_probe' -AnyOccluder $true) }; return (New-MockObserverSample -StageName $St) }) `
@@ -569,7 +782,7 @@ try {
             -RepoRoot $wsCh.Root -Mode 'cohost_copy' -Label 'clean-ch' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 800 -ClipboardPollIntervalMs 50 -DryRun:$false `
             -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stCh.Opened = $true; $stCh.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stCh.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stCh.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-            -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipCh.State.Text = $chText; $clipCh.State.Seq++; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipCh -Text $chText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stCh `
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
@@ -590,8 +803,8 @@ try {
         $clipGq = New-MockClipboardAdapter -InitialSeq 900
         $stGq = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $runSessions = [System.Collections.Generic.List[string]]::new()
-        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'clean-g1.ps1'
         $s2Drv = Join-Path $scratchDir 'clean-g2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -607,12 +820,10 @@ try {
                 $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                 [void]$runSessions.Add($sess)
                 if ($fn -like '*step1-guest-account*') {
-                    $clipGq.State.Text = '0123456789'
-                    $clipGq.State.Seq += 2  # delta=2 (e.g. EmptyClipboard + SetClipboardData)
+                    Set-MockClipboardWrite -Adapter $clipGq -Text '0123456789' -OwnerPid 7001 -DeltaSeq 2
                     return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
                 }
-                $clipGq.State.Text = 'BH07 TEST REF 99'
-                $clipGq.State.Seq += 1
+                Set-MockClipboardWrite -Adapter $clipGq -Text 'BH07 TEST REF 99' -OwnerPid 7001 -DeltaSeq 1
                 return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
             }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -641,8 +852,8 @@ try {
         $expectedCache = Get-ExpectedPlaywrightCacheRoot
         $docOrigin = 1764527890123.5
 
-        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $chJson = (@{ ok = $true; step = 'cohost_copy'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'nw-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'nw-s2.ps1'
@@ -700,10 +911,10 @@ try {
                 param($Ar, $W)
                 $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                 if ($fn -like '*step1*') {
-                    $clipC.State.Text = '0123456789'; $clipC.State.Seq++
+                    Set-MockClipboardWrite -Adapter $clipC -Text '0123456789' -OwnerPid 7001
                     return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
                 }
-                $clipC.State.Text = ''; $clipC.State.Seq++
+                Set-MockClipboardWrite -Adapter $clipC -Text '' -OwnerPid 7001
                 return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
             }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -742,7 +953,7 @@ try {
         $clipMm = New-MockClipboardAdapter
         $stMm = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $s2RanMm = @{ Value = $false }
-        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'mm-s1.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
 
@@ -754,7 +965,7 @@ try {
                 param($Ar, $W)
                 $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                 if ($fn -like '*step2*') { $s2RanMm.Value = $true }
-                $clipMm.State.Text = "0123456789`r`n"; $clipMm.State.Seq++
+                Set-MockClipboardWrite -Adapter $clipMm -Text "0123456789`r`n" -OwnerPid 7001
                 return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
             }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -833,7 +1044,7 @@ try {
             -RepoRoot $wsForb.Root -Mode 'cohost_copy' -Label 'ch-forb' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
             -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stForb.Opened = $true; $stForb.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stForb.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stForb.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-            -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipForb.State.Text = ($validSummary + "`n200,000 VN" + [char]0x0110); $clipForb.State.Seq++; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipForb -Text ($validSummary + "`n200,000 VN" + [char]0x0110) -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stForb `
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
@@ -851,8 +1062,8 @@ try {
         $doc1 = 1764527890123.5
         $doc2 = 1764527999999.5
 
-        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $doc1; copy_clicked = $true } | ConvertTo-Json -Compress)
-        $s2DiffJson = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc2; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $doc1; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2DiffJson = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc2; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $s2DocErrJson = (@{ ok = $false; status = 'FAIL'; error_code = 'DOCUMENT_CHANGED'; step = 'guest_copy_reference' } | ConvertTo-Json -Compress)
 
         $s1Drv = Join-Path $scratchDir 'doc-s1.ps1'
@@ -878,10 +1089,10 @@ try {
                     param($Ar, $W)
                     $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                     if ($fn -like '*step1*') {
-                        $clipDc.State.Text = '0123456789'; $clipDc.State.Seq++
+                        Set-MockClipboardWrite -Adapter $clipDc -Text '0123456789' -OwnerPid 7001
                         return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
                     }
-                    $clipDc.State.Text = 'BH07 TEST REF 99'; $clipDc.State.Seq++
+                    Set-MockClipboardWrite -Adapter $clipDc -Text 'BH07 TEST REF 99' -OwnerPid 7001
                     return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $dc.S2Script) -WorkDir $W)
                 }) `
                 -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -940,8 +1151,24 @@ function makeMockPage({ url, timeOrigin, onClick }) {
     },
   });
 
+  const ctx = {
+    async route() {},
+    async unroute() {},
+    on() {},
+    off() {},
+    [Symbol.for('bh07.vietqrGuard')]: {
+      installed: true,
+      scope: 'context',
+      pattern: 'https://img.vietqr.io/**',
+      routeAbortCount: 1,
+      seenCount: 1,
+      escapedCount: 0,
+      keptActive: true,
+    },
+  };
   const page = {
     url() { return url; },
+    context() { return ctx; },
     async goto() { gotoCount++; throw new Error('goto must not be called in guest_copy_reference'); },
     async route() {},
     async unroute() {},
@@ -1039,35 +1266,46 @@ console.log('NODE_STEP2_PROBE_OK');
         $chDrv = Join-Path $scratchDir 'readerr2-ch.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$chJson'`r`n" | Set-Content -LiteralPath $chDrv -Encoding UTF8
 
-        # Case A: GetSeq throws when reading after run-code (GetText stays working in finally) -> verdict FAIL, exit 2
+        # Case A: GetSeq throws when reading after run-code (Clear verification in finally stays working) -> verdict FAIL, exit 2
         $wsSeq = New-MockOsClipWorkspace -Name 'ws-seqerr'
         $clipSeq = New-MockClipboardAdapter
+        $seqSt = $clipSeq.State
+        $seqOps = [ordered]@{
+            GetSnapshot = { if ($seqSt.ClearCalls -gt 0) { $seqSt.ThrowOnSeq = $false; return (& $clipSeq.Ops.GetSnapshot) }; if (-not $seqSt.ThrowOnSeq) { return (& $clipSeq.Ops.GetSnapshot) }; throw 'Simulated GetClipboardSequenceNumber error' }.GetNewClosure()
+            GetText     = $clipSeq.Ops.GetText
+            SetText     = $clipSeq.Ops.SetText
+            Clear       = $clipSeq.Ops.Clear
+            GetSeq      = { if ($seqSt.ClearCalls -gt 0) { $seqSt.ThrowOnSeq = $false; return (& $clipSeq.Ops.GetSeq) }; if (-not $seqSt.ThrowOnSeq) { return (& $clipSeq.Ops.GetSeq) }; throw 'Simulated GetClipboardSequenceNumber error' }.GetNewClosure()
+            Dispose     = $clipSeq.Ops.Dispose
+        }
         $stSeq = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $resSeq = Invoke-OsClipboardRun `
             -RepoRoot $wsSeq.Root -Mode 'cohost_copy' -Label 'seq-err' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
             -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stSeq.Opened = $true; $stSeq.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stSeq.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stSeq.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-            -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipSeq.State.Text = (New-ValidCohostClipboardText); $clipSeq.State.ThrowOnSeq = $true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipSeq -Text (New-ValidCohostClipboardText) -OwnerPid 7001; $clipSeq.State.ThrowOnSeq = $true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stSeq `
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
-            -InjectedClipboardOps $clipSeq.Ops
+            -InjectedClipboardOps $seqOps
 
         Assert-Equal $resSeq.ExitCode 2 "GetSeq read error exits 2"
         Assert-Equal $resSeq.Receipt['verdict'] 'FAIL' "GetSeq read error verdict FAIL"
         Assert-Equal $resSeq.Receipt['case_error'] 'CLIPBOARD_READ_FAILED' "GetSeq read error enum"
         Assert-Equal $resSeq.Receipt['clipboard_cleared_verified'] $true "clipboard still cleared in finally"
 
-        # Case B: GetText fails during poll only (succeeds in Clear check) -> verdict FAIL, exit 2
+        # Case B: GetSnapshot/GetText fails during poll only (succeeds in Clear check) -> verdict FAIL, exit 2
         $wsPollErr = New-MockOsClipWorkspace -Name 'ws-pollerr'
         $clipPoll = New-MockClipboardAdapter
         $stPoll = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $pollSt = $clipPoll.State
         $pollOps = [ordered]@{
-            GetText = { if ($pollSt.ClearCalls -gt 0) { return $pollSt.Text }; if ($pollSt.ThrowOnGet) { throw 'poll read fail' }; return $pollSt.Text }.GetNewClosure()
-            SetText = $clipPoll.Ops.SetText
-            Clear   = $clipPoll.Ops.Clear
-            GetSeq  = $clipPoll.Ops.GetSeq
+            GetSnapshot = { if ($pollSt.ClearCalls -gt 0) { $pollSt.ThrowOnGet = $false; return (& $clipPoll.Ops.GetSnapshot) }; if (-not $pollSt.ThrowOnGet) { return (& $clipPoll.Ops.GetSnapshot) }; throw 'poll snapshot fail' }.GetNewClosure()
+            GetText     = { if ($pollSt.ClearCalls -gt 0) { return $pollSt.Text }; if ($pollSt.ThrowOnGet) { throw 'poll read fail' }; return $pollSt.Text }.GetNewClosure()
+            SetText     = $clipPoll.Ops.SetText
+            Clear       = $clipPoll.Ops.Clear
+            GetSeq      = $clipPoll.Ops.GetSeq
+            Dispose     = $clipPoll.Ops.Dispose
         }
         $resPollErr = Invoke-OsClipboardRun `
             -RepoRoot $wsPollErr.Root -Mode 'cohost_copy' -Label 'poll-err' -OutDir '.build/out' `
@@ -1129,7 +1367,7 @@ console.log('NODE_STEP2_PROBE_OK');
                 -RepoRoot $ws.Root -Mode 'guest_qr' -Label "fin-$($fc.Name)" -OutDir '.build/out' `
                 -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec $fc.TimeoutSec -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
                 -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) [void]$cliCalls.Add($A); if ($A -eq 'open') { $st.Opened = $true; $st.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $st.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $st.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-                -InjectedStartRunCodeProcess ({ param($Ar, $W) $clip.State.Text = '0123456789'; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $fc.Script) -WorkDir $W) }) `
+                -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clip -Text '0123456789' -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $fc.Script) -WorkDir $W) }) `
                 -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
                 -InjectedSnapshotState $st `
                 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
@@ -1156,7 +1394,7 @@ console.log('NODE_STEP2_PROBE_OK');
             -RepoRoot $wsSticky.Root -Mode 'cohost_copy' -Label 'sticky-clr' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
             -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stSticky.Opened = $true; $stSticky.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stSticky.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stSticky.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
-            -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipSticky.State.Text = (New-ValidCohostClipboardText); $clipSticky.State.Seq++; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipSticky -Text (New-ValidCohostClipboardText) -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stSticky `
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
@@ -1187,11 +1425,12 @@ console.log('NODE_STEP2_PROBE_OK');
         $wsCan = New-MockOsClipWorkspace -Name 'ws-canaries' -ExpectedReceiver $canaries
         $clipCan = New-MockClipboardAdapter
         $stCan = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
-        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'can-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'can-s2.ps1'
-        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`nWrite-Output '### Note'`r`nWrite-Output 'CANARY_CLI_RUN_222'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+        # Echo full EXPECTED_RECEIVER canary inside pipe output (must NEVER reach disk/receipt/stdout)
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`nWrite-Output '### Ran Playwright code'`r`nWrite-Output 'const EXPECTED_RECEIVER = {`"bank_code`":`"CANARY_BANK_9911`",`"account_number`":`"CANARY_ACCT_88227733`",`"account_name`":`"CANARY_NAME_773344`",`"reference`":`"CANARY_REF_664455`"};'`r`nWrite-Output '### Note'`r`nWrite-Output 'CANARY_CLI_RUN_222'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s2Json'`r`n" | Set-Content -LiteralPath $s2Drv -Encoding UTF8
 
         $resCan = Invoke-OsClipboardRun `
@@ -1206,10 +1445,10 @@ console.log('NODE_STEP2_PROBE_OK');
                 param($Ar, $W)
                 $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
                 if ($fn -like '*step1*') {
-                    $clipCan.State.Text = $canaries.account_number; $clipCan.State.Seq++
+                    Set-MockClipboardWrite -Adapter $clipCan -Text $canaries.account_number -OwnerPid 7001
                     return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
                 }
-                $clipCan.State.Text = $canaries.reference; $clipCan.State.Seq++
+                Set-MockClipboardWrite -Adapter $clipCan -Text $canaries.reference -OwnerPid 7001
                 return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
             }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -1224,20 +1463,30 @@ console.log('NODE_STEP2_PROBE_OK');
         $logFiles = @(Get-ChildItem -LiteralPath $runSubDirFull -Filter '*.log' -File)
         Assert-Equal $logFiles.Count 4 "open + step1 + step2 + close logs written"
 
+        # Scan EVERY file under .build/out (and private driver dir if any remained) except copy-qr-private-expected.json input
+        $outRemainingFiles = @(Get-ChildItem -LiteralPath (Join-Path $wsCan.Root '.build\out') -Recurse -File)
         foreach ($c in $allCanaries) {
             Assert-True (-not $receiptJsonStr.Contains($c)) "stdout receipt does not contain canary '$c'"
             Assert-True (-not $receiptDisk.Contains($c)) "disk receipt does not contain canary '$c'"
-            foreach ($lf in $logFiles) {
-                $lfText = Get-Content -LiteralPath $lf.FullName -Raw -Encoding UTF8
-                Assert-True (-not $lfText.Contains($c)) "log '$($lf.Name)' does not contain canary '$c'"
+            foreach ($rf in $outRemainingFiles) {
+                $rfText = [System.IO.File]::ReadAllText($rf.FullName, [System.Text.UTF8Encoding]::new($false))
+                Assert-True (-not $rfText.Contains($c)) "remaining out file '$($rf.Name)' does not contain canary '$c'"
             }
+        }
+
+        $privRemDir = Join-Path $wsCan.Root '.build\bh07-osclip-private'
+        if (Test-Path -LiteralPath $privRemDir) {
+            $privRemFiles = @(Get-ChildItem -LiteralPath $privRemDir -Recurse -File)
+            Assert-Equal $privRemFiles.Count 0 "zero private driver files remain under .build/bh07-osclip-private after PASS"
         }
 
         $s1Clip = $resCan.Receipt['steps']['step1']['clipboard']
         Assert-Equal $s1Clip['clipboard_length'] $canaries.account_number.Length "step1 clipboard length matches"
         Assert-Equal $s1Clip['expected_length'] $canaries.account_number.Length "step1 expected length matches"
-        Assert-True ($s1Clip['clipboard_sha256_12'] -cmatch '\A[0-9a-f]{12}\z') "step1 sha256_12 format"
-        Assert-Equal $s1Clip['clipboard_sha256_12'] $s1Clip['expected_sha256_12'] "step1 sha12 equals expected"
+        Assert-Equal $s1Clip['clipboard_sha256_12'] $null "step1 unkeyed clipboard_sha256_12 omitted (OC6)"
+        Assert-Equal $s1Clip['expected_sha256_12'] $null "step1 unkeyed expected_sha256_12 omitted (OC6)"
+        Assert-True ($s1Clip['clipboard_hmac_12'] -cmatch '\A[0-9a-f]{12}\z') "step1 keyed clipboard_hmac_12 format"
+        Assert-Equal $s1Clip['clipboard_hmac_12'] $s1Clip['expected_hmac_12'] "step1 hmac12 matches within run"
     }
 
     Invoke-Control 'osclip_driver_tampered_mid_run_and_hardlink_blocked' {
@@ -1260,7 +1509,7 @@ console.log('NODE_STEP2_PROBE_OK');
             -InjectedObserverRunner ({
                 param($St)
                 if ($St -ceq 'after_open') {
-                    $drvFiles = @(Get-ChildItem -LiteralPath (Join-Path $wsTmp.Root '.build\out') -Recurse -Filter '*-step1-cohost-copy.js' -File)
+                    $drvFiles = @(Get-ChildItem -LiteralPath (Join-Path $wsTmp.Root '.build') -Recurse -Filter '*-step1-cohost-copy.js' -File)
                     foreach ($df in $drvFiles) {
                         if (-not $df.IsReadOnly) {
                             [System.IO.File]::WriteAllText($df.FullName, "async page => ({ ok: true })`n", [System.Text.UTF8Encoding]::new($false))
@@ -1299,7 +1548,7 @@ console.log('NODE_STEP2_PROBE_OK');
                 } catch [System.IO.IOException] {
                     $pinObserved.Pinned = $true
                 }
-                $clipPin.State.Text = (New-ValidCohostClipboardText); $clipPin.State.Seq++
+                Set-MockClipboardWrite -Adapter $clipPin -Text (New-ValidCohostClipboardText) -OwnerPid 7001
                 return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W)
             }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
@@ -1347,9 +1596,771 @@ console.log('NODE_STEP2_PROBE_OK');
         Initialize-OsClipboardWin32Type
         $t = 'Bh07OsClipboard.Win32Clipboard' -as [type]
         Assert-True ($null -ne $t) "Win32Clipboard C# type compiled cleanly"
-        foreach ($m in @('GetClipboardSequenceNumber', 'GetText', 'SetText', 'Clear')) {
+        foreach ($m in @('GetClipboardSequenceNumber', 'CreateOwnerWindow', 'DestroyOwnerWindow', 'GetSnapshotWithOwner', 'SetTextWithOwner', 'ClearWithOwner')) {
             Assert-True ($null -ne $t.GetMethod($m)) "Win32Clipboard has method $m"
         }
+    }
+
+    Invoke-Control 'osclip_oc1_win32_owner_hwnd_required_and_null_owner_blocked' {
+        Import-OsClipboardAllFunctions
+        $harnessSrc = [System.IO.File]::ReadAllText($osClipPath, [System.Text.UTF8Encoding]::new($false, $true))
+        Assert-True (-not $harnessSrc.Contains('OpenClipboard(IntPtr.Zero)')) "Win32 C# never calls OpenClipboard(IntPtr.Zero)"
+        Assert-True ($harnessSrc.Contains('CreateWindowExW')) "Win32 C# creates a real harness-owned HWND_MESSAGE window"
+
+        Initialize-OsClipboardWin32Type
+        $iface = 'Bh07OsClipboard.IClipboardWin32Api' -as [type]
+        Assert-True ($null -ne $iface) "Bh07OsClipboard.IClipboardWin32Api test seam type exists"
+
+        # Simulate Win32 contract via C# test seam compiled cleanly in the same assembly as Win32Clipboard:
+        # EmptyClipboard(NULL) causes SetClipboardData to fail, and harness MUST reject Zero owner BEFORE EmptyClipboard!
+        $oc1ChildBody = @'
+$simNull = [Bh07Oc1SimWin32]::new()
+$threwNull = $false
+$caughtMod = $null
+$modifiedFlag = $false
+try {
+    $null = [Bh07OsClipboard.Win32Clipboard]::SetTextWithApi($simNull, [IntPtr]::Zero, 'bh07-clip-sentinel-test', [ref]$modifiedFlag)
+} catch {
+    $threwNull = $true
+    if ($null -ne $_.Exception -and $null -ne $_.Exception.Data -and $_.Exception.Data.Contains('ClipboardModified')) {
+        $caughtMod = $_.Exception.Data['ClipboardModified']
+    }
+}
+if (-not $threwNull) { throw 'Zero owner must throw' }
+if ($simNull.EmptyCalls -ne 0) { throw "EmptyCalls=$($simNull.EmptyCalls)" }
+if ($simNull.StoredText -cne 'USER_CLIPBOARD_OC1_INTACT') { throw 'StoredText mutated' }
+if ($caughtMod -eq $true) { throw "caughtMod=$caughtMod" }
+
+$simOk = [Bh07Oc1SimWin32]::new()
+$hwndOk = $simOk.CreateMessageOwnerWindow()
+$modOk = $false
+$resSet = [Bh07OsClipboard.Win32Clipboard]::SetTextWithApi($simOk, $hwndOk, 'bh07-clip-sentinel-test', [ref]$modOk)
+if (-not $modOk) { throw 'modOk must be true' }
+if ($simOk.CurrentOwner -ne $hwndOk) { throw 'CurrentOwner mismatch' }
+if ($simOk.StoredText -cne 'bh07-clip-sentinel-test') { throw 'StoredText mismatch' }
+if ($resSet.SequenceAfter -lt 102UL) { throw "SeqAfter=$($resSet.SequenceAfter)" }
+Write-Output 'OC1_WIN32_SEAM_PASS'
+'@
+        $oc1Probe = Invoke-Win32SeamChildProbe -HarnessPath $osClipPath -ScratchDir $scratchDir -Tag 'oc1' -PowerShellProbeBody $oc1ChildBody
+        Assert-Equal $oc1Probe.ExitCode 0 "OC1 Win32 C# seam failed: $($oc1Probe.Output)"
+        Assert-True ($oc1Probe.Output.Contains('OC1_WIN32_SEAM_PASS')) "OC1 Win32 seam marker present"
+
+        # Case 3: E2E SimulateNullOwner fails closed BEFORE driver runs AND leaves pre-existing clipboard intact
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $wsOc1 = New-MockOsClipWorkspace -Name 'ws-oc1-null-owner'
+        $clipOc1 = New-MockClipboardAdapter -PreExistingText 'USER_CLIPBOARD_OC1_INTACT' -PreExistingOwnerPid 4444
+        $clipOc1.State.SimulateNullOwner = $true
+        $stOc1 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $oc1DrvRan = @{ Value = $false }
+        $resOc1 = Invoke-OsClipboardRun `
+            -RepoRoot $wsOc1.Root -Mode 'cohost_copy' -Label 'oc1-null' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stOc1.Opened = $true; $stOc1.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stOc1.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stOc1.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ $oc1DrvRan.Value = $true; throw 'Driver must NOT run when sentinel owner failed' }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stOc1 `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipOc1.Ops
+
+        Assert-Equal $resOc1.ExitCode 1 "OC1 failed sentinel owner exits 1"
+        Assert-Equal $resOc1.Receipt['case_error'] 'CLIPBOARD_PRE_STEP_FAILED' "OC1 case_error CLIPBOARD_PRE_STEP_FAILED"
+        Assert-Equal $oc1DrvRan.Value $false "OC1 driver blocked before launch"
+        Assert-Equal $clipOc1.State.ClearCalls 0 "OC1 never calls Clear when SetText failed before EmptyClipboard"
+        Assert-Equal $clipOc1.State.Text 'USER_CLIPBOARD_OC1_INTACT' "OC1 pre-existing clipboard untouched"
+    }
+
+    Invoke-Control 'osclip_oc2_writer_pid_provenance_and_sequence_strictness' {
+        Import-OsClipboardAllFunctions
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $docOrigin = 1764527890123.5
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s1Drv = Join-Path $scratchDir 'oc2-s1.ps1'
+        $s2Drv = Join-Path $scratchDir 'oc2-s2.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s2Json'`r`n" | Set-Content -LiteralPath $s2Drv -Encoding UTF8
+
+        # Case A: Rogue external PID 8888 writes EXACT expected value after stage -> MUST FAIL CLIPBOARD_WRITER_NOT_FIREFOX
+        $wsExt = New-MockOsClipWorkspace -Name 'ws-oc2-rogue'
+        $clipExt = New-MockClipboardAdapter
+        $stExt = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resExt = Invoke-OsClipboardRun `
+            -RepoRoot $wsExt.Root -Mode 'guest_qr' -Label 'oc2-rogue' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stExt.Opened = $true; $stExt.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stExt.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stExt.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1); if ($fn -like '*step2*') { Set-MockClipboardWrite -Adapter $clipExt -Text 'BH07 TEST REF 99' -OwnerPid 8888; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W) }; Set-MockClipboardWrite -Adapter $clipExt -Text '0123456789' -OwnerPid 8888; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 8888; ParentProcessId = 1; Name = 'notepad.exe'; ExecutablePath = 'C:\Windows\System32\notepad.exe'; CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stExt `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipExt.Ops
+        Assert-Equal $resExt.ExitCode 2 "OC2 rogue PID writer exits 2"
+        Assert-Equal $resExt.Receipt['verdict'] 'FAIL' "OC2 rogue PID writer verdict FAIL"
+        Assert-Equal $resExt.Receipt['case_error'] 'CLIPBOARD_WRITER_NOT_FIREFOX' "OC2 rogue PID writer enum CLIPBOARD_WRITER_NOT_FIREFOX"
+        Assert-Equal $resExt.Receipt['steps']['step1']['clipboard']['owner_in_firefox_tree'] $false "OC2 owner_in_firefox_tree=false"
+
+        # Case B: sequence == 0 -> CLIPBOARD_SEQUENCE_INVALID
+        $wsSeq0 = New-MockOsClipWorkspace -Name 'ws-oc2-seq0'
+        $clipSeq0 = New-MockClipboardAdapter
+        $stSeq0 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resSeq0 = Invoke-OsClipboardRun `
+            -RepoRoot $wsSeq0.Root -Mode 'guest_qr' -Label 'oc2-seq0' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stSeq0.Opened = $true; $stSeq0.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stSeq0.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stSeq0.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1); if ($fn -like '*step2*') { Set-MockClipboardWrite -Adapter $clipSeq0 -Text 'BH07 TEST REF 99' -OwnerPid 7001 -ZeroSeq:$true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W) }; Set-MockClipboardWrite -Adapter $clipSeq0 -Text '0123456789' -OwnerPid 7001 -ZeroSeq:$true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stSeq0 `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipSeq0.Ops
+        Assert-Equal $resSeq0.ExitCode 2 "OC2 seq=0 exits 2"
+        Assert-Equal $resSeq0.Receipt['case_error'] 'CLIPBOARD_SEQUENCE_INVALID' "OC2 seq=0 returns CLIPBOARD_SEQUENCE_INVALID"
+
+        # Case C: sequence_delta == 0 -> CLIPBOARD_SEQUENCE_INVALID
+        $wsD0 = New-MockOsClipWorkspace -Name 'ws-oc2-delta0'
+        $clipD0 = New-MockClipboardAdapter
+        $stD0 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resD0 = Invoke-OsClipboardRun `
+            -RepoRoot $wsD0.Root -Mode 'guest_qr' -Label 'oc2-d0' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stD0.Opened = $true; $stD0.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stD0.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stD0.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1); if ($fn -like '*step2*') { Set-MockClipboardWrite -Adapter $clipD0 -Text 'BH07 TEST REF 99' -OwnerPid 7001 -DeltaSeq 0; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W) }; Set-MockClipboardWrite -Adapter $clipD0 -Text '0123456789' -OwnerPid 7001 -DeltaSeq 0; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stD0 `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipD0.Ops
+        Assert-Equal $resD0.ExitCode 2 "OC2 sequence_delta=0 exits 2"
+        Assert-Equal $resD0.Receipt['case_error'] 'CLIPBOARD_SEQUENCE_INVALID' "OC2 sequence_delta=0 returns CLIPBOARD_SEQUENCE_INVALID"
+
+        # Case D: missing owner provenance (OwnerPid=0) -> CLIPBOARD_OWNER_UNKNOWN
+        $wsOwn0 = New-MockOsClipWorkspace -Name 'ws-oc2-own0'
+        $clipOwn0 = New-MockClipboardAdapter
+        $stOwn0 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resOwn0 = Invoke-OsClipboardRun `
+            -RepoRoot $wsOwn0.Root -Mode 'guest_qr' -Label 'oc2-own0' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stOwn0.Opened = $true; $stOwn0.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stOwn0.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stOwn0.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1); if ($fn -like '*step2*') { Set-MockClipboardWrite -Adapter $clipOwn0 -Text 'BH07 TEST REF 99' -OwnerPid 0 -OwnerHwnd '0x00000000' -DeltaSeq 1; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W) }; Set-MockClipboardWrite -Adapter $clipOwn0 -Text '0123456789' -OwnerPid 0 -OwnerHwnd '0x00000000' -DeltaSeq 1; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stOwn0 `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipOwn0.Ops
+        Assert-Equal $resOwn0.ExitCode 2 "OC2 missing owner exits 2"
+        Assert-Equal $resOwn0.Receipt['case_error'] 'CLIPBOARD_OWNER_UNKNOWN' "OC2 missing owner returns CLIPBOARD_OWNER_UNKNOWN"
+
+        # Case E: Newly spawned owned Firefox child PID 7002 (delta=2) attributed cleanly + stale step 2 fails mismatch
+        $wsChild = New-MockOsClipWorkspace -Name 'ws-oc2-child'
+        $clipChild = New-MockClipboardAdapter
+        $stChild = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resChild = Invoke-OsClipboardRun `
+            -RepoRoot $wsChild.Root -Mode 'guest_qr' -Label 'oc2-child' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stChild.Opened = $true; $stChild.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stChild.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stChild.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({
+                param($Ar, $W)
+                $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
+                if ($fn -like '*step1*') {
+                    Set-MockClipboardWrite -Adapter $clipChild -Text '0123456789' -OwnerPid 7002 -DeltaSeq 2
+                    return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
+                }
+                Set-MockClipboardWrite -Adapter $clipChild -Text '0123456789' -OwnerPid 7002 -DeltaSeq 1
+                return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
+            }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7002; ParentProcessId = 7001; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stChild `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipChild.Ops
+        Assert-Equal $resChild.Receipt['steps']['step1']['verdict'] 'PASS' "OC2 owned child Firefox PID 7002 with delta=2 PASSES step1"
+        Assert-Equal $resChild.Receipt['steps']['step1']['clipboard']['owner_in_firefox_tree'] $true "OC2 step1 owner_in_firefox_tree=true"
+        Assert-Equal $resChild.ExitCode 2 "OC2 stale step1 value reappearing on step2 exits 2"
+        Assert-Equal $resChild.Receipt['case_error'] 'CLIPBOARD_VALUE_MISMATCH' "OC2 stale value rejected on step2"
+    }
+
+    Invoke-Control 'osclip_oc3_conditional_cleanup_order_formats_and_verdict_priority' {
+        Import-OsClipboardAllFunctions
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $docOrigin = 1764527890123.5
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s1Drv = Join-Path $scratchDir 'oc3-s1.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+
+        # Case A: Partial write failure (EmptyClipboard succeeded then SetClipboardData threw) -> close BEFORE Clear, Clear runs, exit 1
+        $wsPart = New-MockOsClipWorkspace -Name 'ws-oc3-partial'
+        $clipPart = New-MockClipboardAdapter -PreExistingText 'OLD_TEXT' -PreExistingOwnerPid 4444
+        $clipPart.State.PartialWriteFailAfterEmpty = $true
+        $stPart = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $eventsPart = $clipPart.State.EventLog
+        $resPart = Invoke-OsClipboardRun `
+            -RepoRoot $wsPart.Root -Mode 'cohost_copy' -Label 'oc3-partial' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) [void]$eventsPart.Add("cli_$A"); if ($A -eq 'open') { $stPart.Opened = $true; $stPart.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stPart.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stPart.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ throw 'driver must not run after partial SetText error' }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stPart `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipPart.Ops
+        Assert-Equal $resPart.ExitCode 1 "OC3 partial SetText exits 1"
+        Assert-True ($clipPart.State.ClearCalls -ge 1) "OC3 partial SetText cleans clipboard"
+        $closeIdxP = $eventsPart.IndexOf('cli_close')
+        $clearIdxP = $eventsPart.IndexOf('Clear')
+        Assert-True ($closeIdxP -ge 0 -and $clearIdxP -gt $closeIdxP) "OC3 close runs strictly BEFORE Clear ($($eventsPart -join ','))"
+
+        # Case B: Delayed browser write during close gets wiped because Clear runs AFTER close
+        $wsLate = New-MockOsClipWorkspace -Name 'ws-oc3-late-write'
+        $clipLate = New-MockClipboardAdapter
+        $stLate = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $chValid = New-ValidCohostClipboardText
+        $chJson = (@{ ok = $true; step = 'cohost_copy'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
+        $chDrv = Join-Path $scratchDir 'oc3-ch.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$chJson'`r`n" | Set-Content -LiteralPath $chDrv -Encoding UTF8
+        $eventsLate = $clipLate.State.EventLog
+        $resLate = Invoke-OsClipboardRun `
+            -RepoRoot $wsLate.Root -Mode 'cohost_copy' -Label 'oc3-late' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({
+                param($A, $Ar, $W, $T, $S, $Tr)
+                [void]$eventsLate.Add("cli_$A")
+                if ($A -eq 'open') { $stLate.Opened = $true; $stLate.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stLate.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }
+                if ($A -eq 'close') {
+                    # Browser flushes a delayed clipboard write right during close!
+                    Set-MockClipboardWrite -Adapter $clipLate -Text 'LATE_SENSITIVE_FLUSH' -OwnerPid 7001
+                    $stLate.Opened = $false
+                    return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true }
+                }
+            }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipLate -Text $chValid -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stLate `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipLate.Ops
+        Assert-Equal $clipLate.State.Text $null "OC3 late browser write during close is cleared after close"
+        Assert-True ($eventsLate.IndexOf('Clear') -gt $eventsLate.IndexOf('cli_close')) "OC3 Clear runs AFTER cli_close"
+
+        # Case C: Non-text leftover format (FormatCount=1, Text=null) fails cleanup as CLIPBOARD_CLEAR_NOT_EMPTY exit 1
+        $wsFmt = New-MockOsClipWorkspace -Name 'ws-oc3-nontext'
+        $clipFmt = New-MockClipboardAdapter
+        $clipFmt.State.StickyNonTextFormat = $true
+        $stFmt = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resFmt = Invoke-OsClipboardRun `
+            -RepoRoot $wsFmt.Root -Mode 'cohost_copy' -Label 'oc3-fmt' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stFmt.Opened = $true; $stFmt.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stFmt.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stFmt.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipFmt -Text $chValid -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stFmt `
+            -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipFmt.Ops
+        Assert-Equal $resFmt.ExitCode 1 "OC3 remaining non-text format fails cleanup exit 1"
+        Assert-Equal $resFmt.Receipt['verdict'] 'ERROR' "OC3 non-text format verdict ERROR"
+        Assert-Equal $resFmt.Receipt['clipboard_cleared_verified'] $false "OC3 non-text format cleared_verified=false"
+        Assert-Equal $resFmt.Receipt['cleanup_error'] 'CLIPBOARD_CLEAR_NOT_EMPTY' "OC3 non-text format enum"
+
+        # Case D: Cleanup failure during PRECONDITION_FAILED (step 2) or RUN_INVALID_OCCLUDED MUST exit 1 ERROR (never 3 or 4)
+        $wsPriPre = New-MockOsClipWorkspace -Name 'ws-oc3-pri-pre'
+        $clipPriPre = New-MockClipboardAdapter
+        $clipPriPre.State.ThrowOnClear = $true
+        $stPriPre = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $resPriPre = Invoke-OsClipboardRun `
+            -RepoRoot $wsPriPre.Root -Mode 'guest_qr' -Label 'oc3-pripre' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stPriPre.Opened = $true; $stPriPre.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stPriPre.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stPriPre.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipPriPre -Text '0123456789' -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stPriPre `
+            -InjectedObserverRunner ({ param($St, $P, $M, $T, $StepTag) if ($StepTag -ceq 'guest_copy_reference' -and $St -ceq 'after_open') { return (New-MockObserverSample -StageName 'after_open' -AnyOccluder $true) }; return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipPriPre.Ops
+        Assert-Equal $resPriPre.ExitCode 1 "OC3 cleanup error overrides PRECONDITION_FAILED to exit 1"
+        Assert-Equal $resPriPre.Receipt['verdict'] 'ERROR' "OC3 cleanup error on precondition verdict ERROR"
+
+        $wsPriOcc = New-MockOsClipWorkspace -Name 'ws-oc3-pri-occ'
+        $clipPriOcc = New-MockClipboardAdapter
+        $clipPriOcc.State.ThrowOnClear = $true
+        $stPriOcc = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $chDurDrv = Join-Path $scratchDir 'oc3-dur.ps1'
+        "Start-Sleep -Milliseconds 450`r`nWrite-Output '### Result'`r`nWrite-Output '$chJson'`r`n" | Set-Content -LiteralPath $chDurDrv -Encoding UTF8
+        $resPriOcc = Invoke-OsClipboardRun `
+            -RepoRoot $wsPriOcc.Root -Mode 'cohost_copy' -Label 'oc3-priocc' -OutDir '.build/out' `
+            -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stPriOcc.Opened = $true; $stPriOcc.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stPriOcc.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stPriOcc.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipPriOcc -Text $chValid -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDurDrv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+            -InjectedSnapshotState $stPriOcc `
+            -InjectedObserverRunner ({ param($St) if ($St -ceq 'during_probe') { return (New-MockObserverSample -StageName 'during_probe' -AnyOccluder $true) }; return (New-MockObserverSample -StageName $St) }) `
+            -InjectedClipboardOps $clipPriOcc.Ops
+        Assert-Equal $resPriOcc.ExitCode 1 "OC3 cleanup error overrides RUN_INVALID_OCCLUDED to exit 1"
+        Assert-Equal $resPriOcc.Receipt['verdict'] 'ERROR' "OC3 cleanup error on occluded verdict ERROR"
+    }
+
+    Invoke-Control 'osclip_oc4_private_driver_ephemeral_cleanup_across_all_exits' {
+        Import-OsClipboardAllFunctions
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $docOrigin = 1764527890123.5
+        $canaries = [ordered]@{ bank_code = 'CAN_BANK_44'; account_number = 'CAN_ACCT_44'; account_name = 'CAN_NAME_44'; reference = 'CAN_REF_44' }
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s1Drv = Join-Path $scratchDir 'oc4-s1.ps1'
+        $s2Drv = Join-Path $scratchDir 'oc4-s2.ps1'
+        $failDrv = Join-Path $scratchDir 'oc4-fail.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s2Json'`r`n" | Set-Content -LiteralPath $s2Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Error 'boom'`r`nexit 1`r`n" | Set-Content -LiteralPath $failDrv -Encoding UTF8
+
+        $observedPrivDir = @{ UsedPrivateDir = $false }
+        foreach ($branch in @('pass', 'precond-fail', 'driver-fail')) {
+            $wsB = New-MockOsClipWorkspace -Name "ws-oc4-$branch" -ExpectedReceiver $canaries
+            $clipB = New-MockClipboardAdapter
+            $stB = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+            $resB = Invoke-OsClipboardRun `
+                -RepoRoot $wsB.Root -Mode 'guest_qr' -Label "oc4-$branch" -OutDir '.build/out' `
+                -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+                -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stB.Opened = $true; $stB.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stB.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stB.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+                -InjectedStartRunCodeProcess ({
+                    param($Ar, $W)
+                    $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1).Substring('--filename='.Length)
+                    if ($fn -like '*bh07-osclip-private*') { $observedPrivDir.UsedPrivateDir = $true }
+                    if ($branch -eq 'driver-fail') {
+                        return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $failDrv) -WorkDir $W)
+                    }
+                    if ($fn -like '*step1*') {
+                        Set-MockClipboardWrite -Adapter $clipB -Text $canaries.account_number -OwnerPid 7001
+                        return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
+                    }
+                    Set-MockClipboardWrite -Adapter $clipB -Text $canaries.reference -OwnerPid 7001
+                    return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
+                }) `
+                -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+                -InjectedSnapshotState $stB `
+                -InjectedObserverRunner ({ param($St) if ($branch -eq 'precond-fail' -and $St -ceq 'after_open') { return (New-MockObserverSample -StageName 'after_open' -AnyOccluder $true) }; return (New-MockObserverSample -StageName $St) }) `
+                -InjectedClipboardOps $clipB.Ops
+
+            Assert-Equal $resB.Receipt['private_driver_ephemeral'] $true "OC4 ($branch) marks private_driver_ephemeral=true"
+            Assert-Equal $resB.Receipt['private_driver_deleted_verified'] $true "OC4 ($branch) verifies private driver deleted"
+            Assert-Equal $resB.Receipt['steps']['step1']['driver_path'] $null "OC4 ($branch) omits live private driver path"
+            Assert-True (-not (($resB.Receipt['steps']['step1']['run_code_argv'] -join ' ').Contains('step1-guest-account.js'))) "OC4 ($branch) redacts --filename private path in receipt"
+
+            $remJs = @(Get-ChildItem -LiteralPath (Join-Path $wsB.Root '.build') -Recurse -Filter '*.js' -File)
+            Assert-Equal $remJs.Count 0 "OC4 ($branch) leaves 0 generated .js driver files under .build"
+            $outFiles = @(Get-ChildItem -LiteralPath (Join-Path $wsB.Root '.build\out') -Recurse -File)
+            foreach ($of in $outFiles) {
+                $t = [System.IO.File]::ReadAllText($of.FullName, [System.Text.UTF8Encoding]::new($false))
+                foreach ($cv in $canaries.Values) {
+                    Assert-True (-not $t.Contains($cv)) "OC4 ($branch) artifact '$($of.Name)' has zero canary '$cv'"
+                }
+            }
+        }
+        Assert-True $observedPrivDir.UsedPrivateDir "OC4 step1 driver used ephemeral bh07-osclip-private directory"
+    }
+
+    Invoke-Control 'osclip_oc5_cli_sink_audit_and_canary_scan' {
+        Import-OsClipboardAllFunctions
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $docOrigin = 1764527890123.5
+        $canaries = [ordered]@{ bank_code = 'OC5_BANK'; account_number = 'OC5_ACCT_9988'; account_name = 'OC5_NAME'; reference = 'OC5_REF_77' }
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s1Drv = Join-Path $scratchDir 'oc5-s1.ps1'
+        $s2Drv = Join-Path $scratchDir 'oc5-s2.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s2Json'`r`n" | Set-Content -LiteralPath $s2Drv -Encoding UTF8
+
+        foreach ($leakCase in @($false, $true)) {
+            $ws5 = New-MockOsClipWorkspace -Name "ws-oc5-$leakCase" -ExpectedReceiver $canaries
+            $cliSinkDir = Join-Path $ws5.Root '.playwright-cli'
+            New-Item -ItemType Directory -Force -Path $cliSinkDir | Out-Null
+            $preExisting = Join-Path $cliSinkDir 'page-preexisting-keep.yml'
+            [System.IO.File]::WriteAllText($preExisting, "preexisting: true`n", [System.Text.UTF8Encoding]::new($false))
+            $clip5 = New-MockClipboardAdapter
+            $st5 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+
+            $res5 = Invoke-OsClipboardRun `
+                -RepoRoot $ws5.Root -Mode 'guest_qr' -Label 'oc5-sink' -OutDir '.build/out' `
+                -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+                -InjectedCliRunner ({
+                    param($A, $Ar, $W, $T, $S, $Tr)
+                    if ($A -eq 'open') { $st5.Opened = $true; $st5.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $st5.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }
+                    if ($A -eq 'close') { $st5.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }
+                }) `
+                -InjectedStartRunCodeProcess ({
+                    param($Ar, $W)
+                    $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
+                    if ($fn -like '*step1*') {
+                        $newSinkFile = Join-Path $cliSinkDir 'console-new.log'
+                        $sinkBody = if ($leakCase) { "error line with $($canaries.account_number)`n" } else { "benign console warning`n" }
+                        [System.IO.File]::WriteAllText($newSinkFile, $sinkBody, [System.Text.UTF8Encoding]::new($false))
+                        Set-MockClipboardWrite -Adapter $clip5 -Text $canaries.account_number -OwnerPid 7001
+                        return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
+                    }
+                    Set-MockClipboardWrite -Adapter $clip5 -Text $canaries.reference -OwnerPid 7001
+                    return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
+                }) `
+                -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+                -InjectedSnapshotState $st5 `
+                -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+                -InjectedClipboardOps $clip5.Ops
+
+            $audit = $res5.Receipt['cli_sink_audit']
+            Assert-True ($null -ne $audit) "OC5 cli_sink_audit present"
+            Assert-Equal $audit['pre_existing_count'] 1 "OC5 pre_existing_count=1"
+            Assert-Equal $audit['new_or_modified_count'] 1 "OC5 new_or_modified_count=1"
+            Assert-Equal $audit['private_canary_scan_performed'] $true "OC5 private_canary_scan_performed=true"
+            Assert-Equal $audit['private_canary_detected'] $leakCase "OC5 detects canary=$leakCase accurately"
+            Assert-Equal $audit['cleanup_deleted_new_files_count'] 1 "OC5 deleted 1 run-created .playwright-cli file"
+            Assert-True (Test-Path -LiteralPath $preExisting) "OC5 pre-existing .playwright-cli file preserved"
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $cliSinkDir 'console-new.log'))) "OC5 run-created .playwright-cli file deleted"
+            $s1LogDisk = Get-Content -LiteralPath (Join-Path $ws5.Root $res5.Receipt['steps']['step1']['driver_log_path']) -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+            Assert-Equal $s1LogDisk['raw_output_sha256'] $null "OC5/OC6 step1 guest log omits unkeyed raw_output_sha256"
+        }
+    }
+
+    Invoke-Control 'osclip_oc6_no_unkeyed_hashes_and_per_run_hmac_key_discarded' {
+        Import-OsClipboardAllFunctions
+        $pwshExe = (Get-Process -Id $PID).Path
+        $expectedCache = Get-ExpectedPlaywrightCacheRoot
+        $docOrigin = 1764527890123.5
+        $canaries = [ordered]@{ bank_code = 'OC6_BK'; account_number = '0998877665'; account_name = 'OC6_NM'; reference = 'OC6_REF_22' }
+        $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $s1Drv = Join-Path $scratchDir 'oc6-s1.ps1'
+        $s2Drv = Join-Path $scratchDir 'oc6-s2.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s2Json'`r`n" | Set-Content -LiteralPath $s2Drv -Encoding UTF8
+
+        $acctSha64 = Get-TextSha256Hex -Text $canaries.account_number
+        $acctSha12 = $acctSha64.Substring(0, 12)
+        $refSha64 = Get-TextSha256Hex -Text $canaries.reference
+        $refSha12 = $refSha64.Substring(0, 12)
+        $wrongSha64 = Get-TextSha256Hex -Text 'WRONG_VAL_66'
+        $wrongSha12 = $wrongSha64.Substring(0, 12)
+
+        $hmacsSeen = [System.Collections.Generic.List[string]]::new()
+        foreach ($runIdx in @(1, 2, 3)) {
+            $ws6 = New-MockOsClipWorkspace -Name "ws-oc6-$runIdx" -ExpectedReceiver $canaries
+            $recvFileSha = Get-FileSha256Lower -FilePath $ws6.ExpectedJsonPath
+            $clip6 = New-MockClipboardAdapter
+            $st6 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+            $res6 = Invoke-OsClipboardRun `
+                -RepoRoot $ws6.Root -Mode 'guest_qr' -Label "oc6-$runIdx" -OutDir '.build/out' `
+                -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+                -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $st6.Opened = $true; $st6.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $st6.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $st6.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+                -InjectedStartRunCodeProcess ({
+                    param($Ar, $W)
+                    $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1)
+                    if ($fn -like '*step1*') {
+                        $val = if ($runIdx -eq 3) { 'WRONG_VAL_66' } else { $canaries.account_number }
+                        Set-MockClipboardWrite -Adapter $clip6 -Text $val -OwnerPid 7001
+                        return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s1Drv) -WorkDir $W)
+                    }
+                    Set-MockClipboardWrite -Adapter $clip6 -Text $canaries.reference -OwnerPid 7001
+                    return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $s2Drv) -WorkDir $W)
+                }) `
+                -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
+                -InjectedSnapshotState $st6 `
+                -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
+                -InjectedClipboardOps $clip6.Ops
+
+            $json6 = $res6.Receipt | ConvertTo-Json -Depth 12
+            Assert-Equal $res6.Receipt['expected_receiver_sha256'] $null "OC6 run $runIdx omits unkeyed expected_receiver_sha256"
+            Assert-Equal $res6.Receipt['steps']['step1']['driver_sha256'] $null "OC6 run $runIdx omits unkeyed secret driver_sha256"
+            Assert-Equal $res6.Receipt['steps']['step1']['driver_raw_output_sha256'] $null "OC6 run $runIdx omits unkeyed raw_output_sha256"
+            foreach ($forbiddenHash in @($recvFileSha, $acctSha64, $acctSha12, $refSha64, $refSha12, $wrongSha64, $wrongSha12)) {
+                Assert-True (-not $json6.Contains($forbiddenHash)) "OC6 run $runIdx receipt never exposes unkeyed hash '$forbiddenHash'"
+            }
+            $c1 = $res6.Receipt['steps']['step1']['clipboard']
+            Assert-Equal $c1['clipboard_sha256_12'] $null "OC6 run $runIdx clipboard_sha256_12 omitted"
+            Assert-Equal $c1['expected_sha256_12'] $null "OC6 run $runIdx expected_sha256_12 omitted"
+            Assert-True ($c1['clipboard_hmac_12'] -cmatch '\A[0-9a-f]{12}\z') "OC6 run $runIdx clipboard_hmac_12 valid 12-hex"
+            if ($runIdx -ne 3) {
+                Assert-Equal $c1['clipboard_hmac_12'] $c1['expected_hmac_12'] "OC6 run $runIdx matching HMAC correlates"
+                [void]$hmacsSeen.Add([string]$c1['clipboard_hmac_12'])
+            } else {
+                Assert-True ($c1['clipboard_hmac_12'] -cne $c1['expected_hmac_12']) "OC6 mismatch run HMAC differs cleanly"
+            }
+        }
+        Assert-True ($hmacsSeen[0] -cne $hmacsSeen[1]) "OC6 identical inputs across consecutive runs yield distinct ephemeral HMACs (key not reused/fixed)"
+    }
+
+    Invoke-Control 'osclip_oc7_win32_native_error_checks_and_clear_semantics' {
+        Import-OsClipboardAllFunctions
+        Initialize-OsClipboardWin32Type
+        $oc7ChildBody = @'
+# 1. GlobalUnlock returning false + NO_ERROR (0) succeeds
+$simUlOk = [Bh07Oc1SimWin32]::new()
+$simUlOk.UnlockReturns = $false; $simUlOk.UnlockErr = 0
+$hwnd1 = $simUlOk.CreateMessageOwnerWindow()
+$snapUlOk = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simUlOk, $hwnd1)
+if ($snapUlOk.Text -cne 'USER_CLIPBOARD_OC1_INTACT') { throw 'Unlock NO_ERROR mismatch' }
+
+# 2. GlobalUnlock returning false + nonzero Win32 error MUST throw
+$simUlErr = [Bh07Oc1SimWin32]::new()
+$simUlErr.UnlockReturns = $false; $simUlErr.UnlockErr = 6
+$threwUlErr = $false
+try { $null = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simUlErr, $hwnd1) } catch { $threwUlErr = $true }
+if (-not $threwUlErr) { throw 'Unlock err=6 must throw' }
+
+# 3. CloseClipboard returning false MUST throw (both read & clear)
+$simClsRead = [Bh07Oc1SimWin32]::new()
+$simClsRead.CloseReturns = $false; $simClsRead.CloseErr = 1418
+$threwClsRead = $false
+try { $null = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simClsRead, $hwnd1) } catch { $threwClsRead = $true }
+if (-not $threwClsRead) { throw 'CloseClipboard fail on read must throw' }
+
+$simClsClear = [Bh07Oc1SimWin32]::new()
+$simClsClear.CloseReturns = $false; $simClsClear.CloseErr = 1418
+$threwClsClear = $false
+try { [Bh07OsClipboard.Win32Clipboard]::ClearWithApi($simClsClear, $hwnd1) } catch { $threwClsClear = $true }
+if (-not $threwClsClear) { throw 'CloseClipboard fail on clear must throw' }
+
+# 4. GlobalSize == 0 while CF_UNICODETEXT available MUST throw
+$simSz0 = [Bh07Oc1SimWin32]::new()
+$simSz0.FailZeroGlobalSize = $true
+$threwSz0 = $false
+try { $null = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simSz0, $hwnd1) } catch { $threwSz0 = $true }
+if (-not $threwSz0) { throw 'GlobalSize=0 must throw' }
+
+# 5. Missing NUL terminator in CF_UNICODETEXT buffer MUST throw
+$simNoNul = [Bh07Oc1SimWin32]::new()
+$simNoNul.OmitNulTerminator = $true
+$threwNoNul = $false
+try { $null = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simNoNul, $hwnd1) } catch { $threwNoNul = $true }
+if (-not $threwNoNul) { throw 'Missing NUL terminator must throw' }
+
+# 6. Genuine empty Unicode NUL buffer vs genuinely empty formatCount=0
+$simEmptyStr = [Bh07Oc1SimWin32]::new()
+$simEmptyStr.StoredText = ''; $simEmptyStr.HasUnicode = $true; $simEmptyStr.FormatCount = 1
+$snapES = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simEmptyStr, $hwnd1)
+if ($snapES.Text -cne '') { throw "Expected empty string, got $($snapES.Text)" }
+if ($snapES.FormatCount -ne 1) { throw "Expected FormatCount=1, got $($snapES.FormatCount)" }
+
+$simEmptyAll = [Bh07Oc1SimWin32]::new()
+$simEmptyAll.StoredText = $null; $simEmptyAll.HasUnicode = $false; $simEmptyAll.FormatCount = 0
+$snapEA = [Bh07OsClipboard.Win32Clipboard]::GetSnapshotWithApi($simEmptyAll, $hwnd1)
+if ($null -ne $snapEA.Text) { throw 'Expected null text for 0 formats' }
+if ($snapEA.FormatCount -ne 0) { throw "Expected FormatCount=0, got $($snapEA.FormatCount)" }
+Write-Output 'OC7_WIN32_SEAM_PASS'
+'@
+        $oc7Probe = Invoke-Win32SeamChildProbe -HarnessPath $osClipPath -ScratchDir $scratchDir -Tag 'oc7' -PowerShellProbeBody $oc7ChildBody
+        Assert-Equal $oc7Probe.ExitCode 0 "OC7 Win32 C# seam failed: $($oc7Probe.Output)"
+        Assert-True ($oc7Probe.Output.Contains('OC7_WIN32_SEAM_PASS')) "OC7 Win32 seam marker present"
+    }
+
+    Invoke-Control 'osclip_oc8_js_equivalent_phone_regex_and_counts_summary_structure' {
+        Import-OsClipboardAllFunctions
+        $valid = New-ValidCohostClipboardText
+        $peopleEmoji = [char]::ConvertFromUtf32(0x1F465)
+
+        # Accented Vietnamese letters touching domestic & international phone numbers MUST fail per JS \b semantics!
+        $accentedPhones = @(
+            ('s' + [char]0x1ED1 + '0912345678')
+            ('0912345678' + [char]0x0111)
+            ('g' + [char]0x1ECD + 'i+84912345678')
+            ('+84912345678' + [char]0x0111)
+        )
+        foreach ($ap in $accentedPhones) {
+            $rAp = Test-CohostClipboardOracle -Text ($valid + "`n" + $ap)
+            Assert-Equal $rAp['oracle_ok'] $false "OC8 accented boundary phone '$ap' rejected"
+            Assert-Equal $rAp['oracle_error'] 'COHOST_FORBIDDEN_CONTENT' "OC8 accented phone COHOST_FORBIDDEN_CONTENT"
+        }
+
+        # ASCII alphanumeric adjacent digits still not treated as word boundary per JS \b
+        $benignNum = Test-CohostClipboardOracle -Text ($valid + "`nRefA0912345678B")
+        Assert-Equal $benignNum['oracle_ok'] $true "OC8 ASCII alphanumeric neighbor 'RefA0912345678B' stays allowed like JS"
+
+        # Standalone CR (\r) without LF at end MUST be rejected (matching JS regex)
+        $standaloneCr = Test-CohostClipboardOracle -Text ($valid + "`r")
+        Assert-Equal $standaloneCr['oracle_ok'] $false "OC8 standalone CR after counts rejected"
+        Assert-Equal $standaloneCr['oracle_error'] 'COHOST_COUNTS_MISMATCH' "OC8 standalone CR returns COHOST_COUNTS_MISMATCH"
+
+        # Proper CRLF line endings MUST pass
+        $crlfValid = Test-CohostClipboardOracle -Text ($valid.Replace("`n", "`r`n") + "`r`n")
+        Assert-Equal $crlfValid['oracle_ok'] $true "OC8 CRLF counts passes"
+
+        # Conflicting duplicate attendance counts line MUST be rejected!
+        $conflictCountsLine = $peopleEmoji + ' C' + [char]0x00F3 + ' m' + [char]0x1EB7 + 't: 9 ' + [char]0x00B7 + ' V' + [char]0x1EAF + 'ng: 1 ' + [char]0x00B7 + ' ' + [char]0x0110 + [char]0x00E3 + ' x' + [char]0x00E1 + 'c nh' + [char]0x1EAD + 'n: 0'
+        $rConf = Test-CohostClipboardOracle -Text ($valid + "`n" + $conflictCountsLine)
+        Assert-Equal $rConf['oracle_ok'] $false "OC8 conflicting second counts line rejected"
+        Assert-Equal $rConf['oracle_error'] 'COHOST_COUNTS_MISMATCH' "OC8 conflicting second counts line COHOST_COUNTS_MISMATCH"
+
+        # Unstructured embedded title phrase not on summary title line MUST be rejected
+        $midTitle = 'Unrelated text UI Flow Session published to complete inline' + "`n" + $peopleEmoji + ' C' + [char]0x00F3 + ' m' + [char]0x1EB7 + 't: 2 ' + [char]0x00B7 + ' V' + [char]0x1EAF + 'ng: 0 ' + [char]0x00B7 + ' ' + [char]0x0110 + [char]0x00E3 + ' x' + [char]0x00E1 + 'c nh' + [char]0x1EAD + 'n: 2'
+        $rMidT = Test-CohostClipboardOracle -Text $midTitle
+        Assert-Equal $rMidT['oracle_ok'] $false "OC8 inline un-anchored title phrase rejected"
+        Assert-Equal $rMidT['oracle_error'] 'COHOST_TITLE_MISSING' "OC8 un-anchored title phrase returns COHOST_TITLE_MISSING"
+    }
+
+    Invoke-Control 'osclip_oc10_vietqr_route_continuous_across_guest_session' {
+        Import-OsClipboardAllFunctions
+        $tplBytes = [System.IO.File]::ReadAllBytes($templateJsPath)
+        $recv = [ordered]@{ bank_code = 'VCB'; account_number = '0123456789'; account_name = 'NGUYEN VAN TEST'; reference = 'BH07 TEST REF 99' }
+        $doc1 = 1764527890123.5
+        $s1Obj = New-OsClipboardStepDriverBytes -TemplateBytes $tplBytes -Step 'guest_copy_account' -ExpectedReceiver $recv
+        $s2Obj = New-OsClipboardStepDriverBytes -TemplateBytes $tplBytes -Step 'guest_copy_reference' -ExpectedDocTimeOrigin $doc1
+
+        $s1File = Join-Path $scratchDir 'oc10-s1.js'
+        $s2File = Join-Path $scratchDir 'oc10-s2.js'
+        [System.IO.File]::WriteAllBytes($s1File, $s1Obj.bytes)
+        [System.IO.File]::WriteAllBytes($s2File, $s2Obj.bytes)
+
+        $oc10ProbePath = Join-Path $scratchDir 'probe-oc10-vietqr.mjs'
+        $oc10Code = @'
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
+const fn1 = eval(`(${fs.readFileSync(process.argv[2], 'utf8')})`);
+const fn2 = eval(`(${fs.readFileSync(process.argv[3], 'utf8')})`);
+
+const sessionUrl = 'http://127.0.0.1:8088/#/sessions/10000000-0000-4000-8000-000000000099';
+let currentUrl = 'about:blank';
+let accountBtnClicked = false;
+let refBtnClicked = false;
+let ctxRoutes = [];
+let ctxUnrouteCalls = 0;
+let pageUnrouteCalls = 0;
+const ctxListeners = { request: [], requestfinished: [], requestfailed: [] };
+
+const ctx = {
+  async route(pattern, handler) {
+    ctxRoutes.push({ pattern, handler });
+  },
+  async unroute(pattern, handler) {
+    ctxUnrouteCalls++;
+    ctxRoutes = ctxRoutes.filter(r => r.handler !== handler);
+  },
+  on(ev, fn) { (ctxListeners[ev] || (ctxListeners[ev] = [])).push(fn); },
+  off(ev, fn) { ctxListeners[ev] = (ctxListeners[ev] || []).filter(f => f !== fn); },
+};
+
+async function fireVietqrRequest(phaseTag) {
+  const url = `https://img.vietqr.io/image/VCB-0123456789-compact2.png?amount=100000&addInfo=BH07_${phaseTag}&accountName=TEST`;
+  const req = { url: () => url };
+  for (const h of ctxListeners.request) h(req);
+  let aborted = false;
+  for (const r of ctxRoutes) {
+    if (r.pattern === 'https://img.vietqr.io/**') {
+      await r.handler({
+        request: () => req,
+        async abort() { aborted = true; },
+      });
+    }
+  }
+  if (aborted) {
+    for (const h of ctxListeners.requestfailed) h(req);
+  } else {
+    for (const h of ctxListeners.requestfinished) h(req);
+  }
+  return aborted;
+}
+
+const mkLoc = (kind, name) => ({
+  first() { return this; },
+  async count() { return kind === 'placeholder' ? 0 : 1; },
+  async isVisible() { return true; },
+  async waitFor() {},
+  async scrollIntoViewIfNeeded() {},
+  async inputValue() {
+    if (name === 'Email') return 'guesta@example.test';
+    if (name === 'M\u1eadt kh\u1ea9u') return 'bh07-http-pass-123456';
+    return '';
+  },
+  async press() {},
+  async pressSequentially() {},
+  async click() {
+    if (kind === 'button' && name === 'Sao ch\u00e9p S\u1ed1 t\u00e0i kho\u1ea3n') accountBtnClicked = true;
+    if (kind === 'button' && name === 'Sao ch\u00e9p N\u1ed9i dung') refBtnClicked = true;
+  },
+  async ariaSnapshot() {
+    if (currentUrl.endsWith('/#/')) {
+      return [
+        'B\u1ea1n \u0111ang xem d\u01b0\u1edbi d\u1ea1ng kh\u00e1ch',
+        '\u0110\u0103ng Nh\u1eadp / \u0110\u0103ng K\u00fd',
+        'guesta@example.test',
+        '\u0110\u00e3 x\u00e1c th\u1ef1c',
+      ].join('\n');
+    }
+    const base = [
+      'UI Flow Session published to complete',
+      'Ph\u1ea7n ph\u00ed c\u1ee7a t\u00f4i',
+      'Ph\u1ea7n ph\u00ed c\u1ee7a b\u1ea1n',
+      'Chuy\u1ec3n kho\u1ea3n \u0111\u1ec3 thanh to\u00e1n',
+      'Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c \u1ea3nh QR. D\u00f9ng th\u00f4ng tin b\u00ean d\u01b0\u1edbi \u0111\u1ec3 chuy\u1ec3n kho\u1ea3n.',
+      'M\u00e3 QR ch\u1ec9 l\u00e0 h\u01b0\u1edbng d\u1eabn chuy\u1ec3n kho\u1ea3n, KH\u00d4NG t\u1ef1 x\u00e1c nh\u1eadn \u0111\u00e3 thu. Ban qu\u1ea3n l\u00fd x\u00e1c nh\u1eadn th\u1ee7 c\u00f4ng sau khi nh\u1eadn ti\u1ec1n.',
+      'Ph\u1ea3i tr\u1ea3: 100,000 VN\u0110',
+      '\u0110\u00e3 tr\u1ea3: 0 VN\u0110',
+      'C\u00f2n l\u1ea1i: 100,000 VN\u0110',
+      'Ng\u00e2n h\u00e0ng VCB S\u1ed1 t\u00e0i kho\u1ea3n 0123456789 Ch\u1ee7 t\u00e0i kho\u1ea3n NGUYEN VAN TEST S\u1ed1 ti\u1ec1n 100,000 VN\u0110 N\u1ed9i dung BH07 TEST REF 99 M\u00e3 QR ch\u1ec9 l\u00e0 h\u01b0\u1edbng d\u1eabn',
+    ].join('\n');
+    const extras = [];
+    if (accountBtnClicked) extras.push('\u0110\u00e3 sao ch\u00e9p S\u1ed1 t\u00e0i kho\u1ea3n');
+    if (refBtnClicked) extras.push('\u0110\u00e3 sao ch\u00e9p N\u1ed9i dung');
+    return extras.length ? `${base}\n${extras.join('\n')}` : base;
+  },
+});
+
+const page = {
+  url() { return currentUrl; },
+  context() { return ctx; },
+  async goto(u) {
+    currentUrl = u;
+    if (u === sessionUrl) {
+      await fireVietqrRequest('step1_load');
+    }
+  },
+  async route() { throw new Error('Must register persistent route on context, not page!'); },
+  async unroute() { pageUnrouteCalls++; },
+  on() {},
+  off() {},
+  async waitForTimeout() {},
+  async evaluate(cb) {
+    globalThis.window = { location: { origin: 'http://127.0.0.1:8088' } };
+    globalThis.performance = { timeOrigin: 1764527890123.5 };
+    globalThis.requestAnimationFrame = f => setTimeout(f, 0);
+    return cb();
+  },
+  locator(sel) { return mkLoc(sel === 'body' ? 'body' : 'placeholder', ''); },
+  getByRole(role, opts) { return mkLoc(role, opts && opts.name); },
+  getByText(t) { return mkLoc('text', t); },
+};
+
+const r1 = await fn1(page);
+assert.equal(r1.ok, true);
+assert.equal(ctxUnrouteCalls, 0);
+assert.equal(pageUnrouteCalls, 0);
+assert.ok(r1.vietqr_block, 'vietqr_block summary missing');
+assert.equal(r1.vietqr_block.route_scope, 'context');
+assert.equal(r1.vietqr_block.route_kept_active_after_step, true);
+assert.equal(r1.vietqr_block.route_abort_count, 1);
+assert.equal(r1.vietqr_block.vietqr_escaped_count, 0);
+
+// Simulate rogue VietQR request between step 1 and step 2!
+const interStepAborted = await fireVietqrRequest('inter_step');
+assert.equal(interStepAborted, true, 'VietQR request between steps must be aborted');
+
+const r2 = await fn2(page);
+assert.equal(r2.ok, true);
+assert.equal(ctxUnrouteCalls, 0);
+assert.equal(pageUnrouteCalls, 0);
+assert.equal(r2.vietqr_block.route_scope, 'context');
+assert.equal(r2.vietqr_block.route_kept_active_after_step, true);
+assert.equal(r2.vietqr_block.route_abort_count, 2);
+assert.equal(r2.vietqr_block.vietqr_escaped_count, 0);
+
+// Simulate rogue VietQR request after step 2 and before close!
+const preCloseAborted = await fireVietqrRequest('pre_close');
+assert.equal(preCloseAborted, true, 'VietQR request before browser close must be aborted');
+console.log('OC10_CONTINUOUS_ROUTE_OK');
+'@
+        [System.IO.File]::WriteAllText($oc10ProbePath, $oc10Code, [System.Text.UTF8Encoding]::new($false))
+        $nodeCmd = Get-Command 'node' -ErrorAction Stop
+        $oc10Res = Invoke-BoundedProcess -ExePath $nodeCmd.Source -ArgList @($oc10ProbePath, $s1File, $s2File) -WorkDir $scratchDir -TimeoutMs 10000
+        Assert-Equal $oc10Res.ExitCode 0 "OC10 continuous VietQR block probe failed: $($oc10Res.Output)"
+        Assert-True ($oc10Res.Output.Contains('OC10_CONTINUOUS_ROUTE_OK')) "OC10 continuous marker present"
+
+        # Harness payload validator must reject escaped VietQR requests or inactive route continuity
+        $badPay1 = Test-OsClipboardDriverPayload -ParsedObject @{ ok = $true; step = 'guest_copy_account'; document_time_origin = $doc1; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 2; vietqr_escaped_count = 1 } } -ExpectedStep 'guest_copy_account'
+        Assert-Equal $badPay1['valid'] $false "OC10 harness rejects escaped VietQR request"
+        Assert-Equal $badPay1['error'] 'VIETQR_REQUEST_ESCAPED' "OC10 harness returns VIETQR_REQUEST_ESCAPED"
     }
 
     Invoke-Control 'osclip_isolated_single_line_mutants' {
@@ -1383,8 +2394,9 @@ console.log('NODE_STEP2_PROBE_OK');
         $wsM1 = New-MockOsClipWorkspace -Name 'ws-mut1'
         $m1Res = Invoke-OsClipboardRunMutMode -RepoRoot $wsM1.Root -Mode 'Cohost_Copy' -Label 'mut1' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 10 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -DryRun:$true
         Assert-Equal $m1Res.ExitCode 0 "Mutant 1 dropping case-sensitive mode check falsely accepts 'Cohost_Copy'"
+        Write-Output "  mutant M1 PASS: weak mode check accepted Cohost_Copy with ExitCode=0"
 
-        # Mutant 2: Drop sentinel changed check in Invoke-OsClipboardStep -> unchanged sentinel leaks past CLIPBOARD_NOT_WRITTEN
+        # Mutant 2: Drop sentinel changed check in Invoke-OsClipboardStep -> assert driver ran, sentinel kept, and exact oracle outcome COHOST_TITLE_MISSING
         $sentPat = 'if\s*\(-not\s*\$changedFromSentinel\)'
         Assert-Equal ([regex]::Matches($stepAst.Extent.Text, $sentPat)).Count 1 "exact single changedFromSentinel check"
         $mutStepSentText = ($stepAst.Extent.Text -replace 'function\s+Invoke-OsClipboardStep', 'function Invoke-OsClipboardStepMutSent') -replace $sentPat, 'if ($false)'
@@ -1394,8 +2406,13 @@ console.log('NODE_STEP2_PROBE_OK');
         $wsM2 = New-MockOsClipWorkspace -Name 'ws-mut2'
         $clipM2 = New-MockClipboardAdapter
         $stM2 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
-        $m2Res = Invoke-OsClipboardRunMutSent -RepoRoot $wsM2.Root -Mode 'cohost_copy' -Label 'mut2' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM2.Opened = $true; $stM2.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM2.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM2.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM2 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM2.Ops
-        Assert-True ($m2Res.Receipt['case_error'] -cne 'CLIPBOARD_NOT_WRITTEN') "Mutant 2 dropping changedFromSentinel loses CLIPBOARD_NOT_WRITTEN"
+        $m2DriverStarted = @{ Value = $false }
+        $m2Res = Invoke-OsClipboardRunMutSent -RepoRoot $wsM2.Root -Mode 'cohost_copy' -Label 'mut2' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM2.Opened = $true; $stM2.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM2.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM2.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) $m2DriverStarted.Value = $true; Set-MockClipboardWrite -Adapter $clipM2 -Text $clipM2.State.Text -OwnerPid 7001 -DeltaSeq 1; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM2 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM2.Ops
+        Assert-Equal $m2DriverStarted.Value $true "Mutant 2 actually ran driver"
+        Assert-Equal $m2Res.Receipt['steps']['step1']['clipboard']['clipboard_changed_from_sentinel'] $false "Mutant 2 intermediate state recorded sentinel unchanged"
+        Assert-Equal $m2Res.ExitCode 2 "Mutant 2 leaked past sentinel gate to oracle exit 2"
+        Assert-Equal $m2Res.Receipt['case_error'] 'COHOST_TITLE_MISSING' "Mutant 2 specific alternative outcome COHOST_TITLE_MISSING reached"
+        Write-Output "  mutant M2 PASS: sentinel unchanged reached Cohost oracle and produced COHOST_TITLE_MISSING"
 
         # Mutant 3: Change guest exact Ordinal compare to .Trim() -> trailing whitespace leaks PASS
         $gqPat = '\$exactEqual\s*=\s*\[string\]::Equals\(\$ActualText,\s*\$ExpectedText,\s*\[System\.StringComparison\]::Ordinal\)'
@@ -1403,6 +2420,7 @@ console.log('NODE_STEP2_PROBE_OK');
         $mutGqText = ($gqOracleAst.Extent.Text -replace 'function\s+Test-GuestClipboardOracle', 'function Test-GuestClipboardOracleMut') -replace $gqPat, '$exactEqual = [string]::Equals($ActualText.Trim(), $ExpectedText.Trim(), [System.StringComparison]::Ordinal)'
         . ([scriptblock]::Create($mutGqText))
         Assert-Equal (Test-GuestClipboardOracleMut -ActualText "0123456789`r`n" -ExpectedText '0123456789')['oracle_ok'] $true "Mutant 3 using Trim() falsely accepts trailing CRLF"
+        Write-Output "  mutant M3 PASS: Trim() mutant falsely accepted trailing CRLF"
 
         # Mutant 4: Drop Cohost counts regex -> wrong count '20' leaks PASS
         $cntPat = '\$countsMatched\s*=\s*\[regex\]::IsMatch\([^\r\n]+\)'
@@ -1411,6 +2429,7 @@ console.log('NODE_STEP2_PROBE_OK');
         . ([scriptblock]::Create($mutCntText))
         $badCntText = $chValidText.Replace('x' + [char]0x00E1 + 'c nh' + [char]0x1EAD + 'n: 2', 'x' + [char]0x00E1 + 'c nh' + [char]0x1EAD + 'n: 20')
         Assert-Equal (Test-CohostClipboardOracleMutCnt -Text $badCntText)['oracle_ok'] $true "Mutant 4 dropping counts regex leaks wrong count 20"
+        Write-Output "  mutant M4 PASS: dropped counts check leaked wrong count 20"
 
         # Mutant 5: Drop Cohost forbidden increment -> 200,000 VND leaks PASS
         $forbPat = '\$forbiddenMatches\+\+'
@@ -1418,15 +2437,17 @@ console.log('NODE_STEP2_PROBE_OK');
         $mutForbText = ($chOracleAst.Extent.Text -replace 'function\s+Test-CohostClipboardOracle', 'function Test-CohostClipboardOracleMutForb') -replace $forbPat, '# MUT_DROPPED_FORBIDDEN'
         . ([scriptblock]::Create($mutForbText))
         Assert-Equal (Test-CohostClipboardOracleMutForb -Text ($chValidText + "`n200,000 VND"))['oracle_ok'] $true "Mutant 5 dropping forbidden counter leaks finance amount"
+        Write-Output "  mutant M5 PASS: dropped forbidden increment leaked 200,000 VND"
 
         # Mutant 6: Drop document_time_origin equality check in Test-OsClipboardDriverPayload -> changed document leaks PASS
         $docPat = 'if\s*\(\$docOrigin\s*-ne\s*\[double\]\$ExpectedDocTimeOrigin\)'
         Assert-Equal ([regex]::Matches($payAst.Extent.Text, $docPat)).Count 1 "exact single document_time_origin check"
         $mutDocText = ($payAst.Extent.Text -replace 'function\s+Test-OsClipboardDriverPayload', 'function Test-OsClipboardDriverPayloadMut') -replace $docPat, 'if ($false)'
         . ([scriptblock]::Create($mutDocText))
-        Assert-Equal (Test-OsClipboardDriverPayloadMut -ParsedObject @{ ok = $true; step = 'guest_copy_reference'; copy_clicked = $true; document_time_origin = 9999999999999.0 } -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $docOrigin)['valid'] $true "Mutant 6 dropping timeOrigin check accepts changed document"
+        Assert-Equal (Test-OsClipboardDriverPayloadMut -ParsedObject @{ ok = $true; step = 'guest_copy_reference'; copy_clicked = $true; document_time_origin = 9999999999999.0; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $docOrigin)['valid'] $true "Mutant 6 dropping timeOrigin check accepts changed document"
+        Write-Output "  mutant M6 PASS: dropped document_time_origin check accepted mismatched origin"
 
-        # Mutant 7: Drop clipReadErr check -> read exception stops returning CLIPBOARD_READ_FAILED
+        # Mutant 7: Drop clipReadErr check -> assert driver ran, poll throw injected, and exact wrong fallback CLIPBOARD_EMPTY reached
         $readErrPat = 'if\s*\(\$clipReadErr\)\s*\{'
         Assert-Equal ([regex]::Matches($stepAst.Extent.Text, $readErrPat)).Count 1 "exact single clipReadErr check"
         $mutStepReadText = ($stepAst.Extent.Text -replace 'function\s+Invoke-OsClipboardStep', 'function Invoke-OsClipboardStepMutRead') -replace $readErrPat, 'if ($false) {'
@@ -1437,14 +2458,22 @@ console.log('NODE_STEP2_PROBE_OK');
         $clipM7 = New-MockClipboardAdapter
         $stM7 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $m7St = $clipM7.State
+        $m7DriverStarted = @{ Value = $false }
+        $m7PollThrows = @{ Count = 0 }
         $m7Ops = [ordered]@{
-            GetText = { if ($m7St.ClearCalls -gt 0) { return $m7St.Text }; if ($m7St.ThrowOnGet) { throw 'poll read err' }; return $m7St.Text }.GetNewClosure()
-            SetText = $clipM7.Ops.SetText
-            Clear   = $clipM7.Ops.Clear
-            GetSeq  = $clipM7.Ops.GetSeq
+            GetSnapshot = { if ($m7St.ClearCalls -gt 0) { $m7St.ThrowOnGet = $false; return (& $clipM7.Ops.GetSnapshot) }; if (-not $m7St.ThrowOnGet) { return (& $clipM7.Ops.GetSnapshot) }; $m7PollThrows.Count++; throw 'poll read err' }.GetNewClosure()
+            GetText     = { if ($m7St.ClearCalls -gt 0) { return $m7St.Text }; if ($m7St.ThrowOnGet) { $m7PollThrows.Count++; throw 'poll read err' }; return $m7St.Text }.GetNewClosure()
+            SetText     = $clipM7.Ops.SetText
+            Clear       = $clipM7.Ops.Clear
+            GetSeq      = $clipM7.Ops.GetSeq
+            Dispose     = $clipM7.Ops.Dispose
         }
-        $m7Res = Invoke-OsClipboardRunMutRead -RepoRoot $wsM7.Root -Mode 'cohost_copy' -Label 'mut7' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM7.Opened = $true; $stM7.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM7.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM7.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipM7.State.ThrowOnGet = $true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM7 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $m7Ops
-        Assert-True ($m7Res.Receipt['case_error'] -cne 'CLIPBOARD_READ_FAILED') "Mutant 7 dropping clipReadErr loses CLIPBOARD_READ_FAILED"
+        $m7Res = Invoke-OsClipboardRunMutRead -RepoRoot $wsM7.Root -Mode 'cohost_copy' -Label 'mut7' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM7.Opened = $true; $stM7.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM7.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM7.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) $m7DriverStarted.Value = $true; $clipM7.State.ThrowOnGet = $true; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM7 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $m7Ops
+        Assert-Equal $m7DriverStarted.Value $true "Mutant 7 actually ran driver"
+        Assert-True ($m7PollThrows.Count -ge 1) "Mutant 7 injected at least 1 poll read exception ($($m7PollThrows.Count))"
+        Assert-Equal $m7Res.ExitCode 2 "Mutant 7 exited 2 via wrong classification"
+        Assert-Equal $m7Res.Receipt['case_error'] 'CLIPBOARD_EMPTY' "Mutant 7 misclassified read error as CLIPBOARD_EMPTY"
+        Write-Output "  mutant M7 PASS: dropped clipReadErr misclassified injected read exception as CLIPBOARD_EMPTY"
 
         # Mutant 8: Drop finally Clear -> private account number remains on clipboard after run
         $clrPat = '& \$clipOps\.Clear'
@@ -1454,8 +2483,131 @@ console.log('NODE_STEP2_PROBE_OK');
         $wsM8 = New-MockOsClipWorkspace -Name 'ws-mut8'
         $clipM8 = New-MockClipboardAdapter
         $stM8 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
-        $null = Invoke-OsClipboardRunMutClr -RepoRoot $wsM8.Root -Mode 'cohost_copy' -Label 'mut8' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM8.Opened = $true; $stM8.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM8.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM8.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) $clipM8.State.Text = $chValidText; $clipM8.State.Seq++; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM8 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM8.Ops
+        $null = Invoke-OsClipboardRunMutClr -RepoRoot $wsM8.Root -Mode 'cohost_copy' -Label 'mut8' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM8.Opened = $true; $stM8.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM8.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM8.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM8 -Text $chValidText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM8 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM8.Ops
         Assert-Equal $clipM8.State.Text $chValidText "Mutant 8 dropping finally Clear leaves clipboard uncleared"
+        Write-Output "  mutant M8 PASS: dropped finally Clear left written clipboard text intact"
+
+        # Mutant 9 (OC2): Drop Firefox PID tree ownership verification -> rogue PID 8888 falsely PASSes as Firefox
+        $ownPat = '\$ownerInFirefoxTree\s*=\s*\(\$verifiedPids\s*-contains\s*\$ownerPidSeen\)'
+        Assert-Equal ([regex]::Matches($stepAst.Extent.Text, $ownPat)).Count 1 "exact single ownerInFirefoxTree check"
+        $mutStepOwnText = ($stepAst.Extent.Text -replace 'function\s+Invoke-OsClipboardStep', 'function Invoke-OsClipboardStepMutOwn') -replace $ownPat, '$ownerInFirefoxTree = $true'
+        . ([scriptblock]::Create($mutStepOwnText))
+        $mutRunOwnText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutOwn') -replace 'Invoke-OsClipboardStep', 'Invoke-OsClipboardStepMutOwn'
+        . ([scriptblock]::Create($mutRunOwnText))
+        $wsM9 = New-MockOsClipWorkspace -Name 'ws-mut9'
+        $clipM9 = New-MockClipboardAdapter
+        $stM9 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $snapWithRogue = {
+            param([bool]$D, [hashtable]$S)
+            if (-not $S.Opened) { return @() }
+            return @(
+                [pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc },
+                [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc },
+                [pscustomobject]@{ ProcessId = 8888; ParentProcessId = 1; Name = 'notepad.exe'; ExecutablePath = 'C:\Windows\System32\notepad.exe'; CreationTimeUtc = $S.SpawnedAtUtc }
+            )
+        }
+        $m9Res = Invoke-OsClipboardRunMutOwn -RepoRoot $wsM9.Root -Mode 'cohost_copy' -Label 'mut9' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM9.Opened = $true; $stM9.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM9.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM9.Opened = $false; $clipM9.State.OwnerPid = 0; $clipM9.State.OwnerHwnd = '0x00000000'; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM9 -Text $chValidText -OwnerPid 8888; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $snapWithRogue -InjectedSnapshotState $stM9 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM9.Ops
+        Assert-Equal $m9Res.Receipt['steps']['step1']['clipboard']['owner_pid'] 8888 "Mutant 9 intermediate owner_pid=8888"
+        Assert-Equal $m9Res.Receipt['steps']['step1']['clipboard']['owner_in_firefox_tree'] $true "Mutant 9 intermediate owner_in_firefox_tree falsely true"
+        Assert-Equal $m9Res.ExitCode 0 "Mutant 9 exits 0 PASS instead of rejecting rogue writer"
+        Assert-Equal $m9Res.Receipt['verdict'] 'PASS' "Mutant 9 verdict PASS for rogue PID 8888"
+        Write-Output "  mutant M9 PASS: dropped Firefox PID ownership check accepted rogue PID 8888 as PASS"
+
+        # Mutant 10 (OC2): Drop sequence_delta >= 1 check -> DeltaSeq=0 falsely PASSes
+        $seqDeltaPat = 'if\s*\(\$null\s*-eq\s*\$seqDelta\s*-or\s*\$seqDelta\s*-lt\s*1UL\)'
+        Assert-Equal ([regex]::Matches($stepAst.Extent.Text, $seqDeltaPat)).Count 1 "exact single seqDelta check"
+        $mutStepSeqText = ($stepAst.Extent.Text -replace 'function\s+Invoke-OsClipboardStep', 'function Invoke-OsClipboardStepMutSeq') -replace $seqDeltaPat, 'if ($false)'
+        . ([scriptblock]::Create($mutStepSeqText))
+        $mutRunSeqText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutSeq') -replace 'Invoke-OsClipboardStep', 'Invoke-OsClipboardStepMutSeq'
+        . ([scriptblock]::Create($mutRunSeqText))
+        $wsM10 = New-MockOsClipWorkspace -Name 'ws-mut10'
+        $clipM10 = New-MockClipboardAdapter
+        $stM10 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $m10Res = Invoke-OsClipboardRunMutSeq -RepoRoot $wsM10.Root -Mode 'cohost_copy' -Label 'mut10' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM10.Opened = $true; $stM10.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM10.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM10.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM10 -Text $chValidText -OwnerPid 7001 -DeltaSeq 0; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM10 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM10.Ops
+        Assert-Equal ([int64]$m10Res.Receipt['steps']['step1']['clipboard']['sequence_delta']) 0 "Mutant 10 intermediate sequence_delta=0"
+        Assert-Equal $m10Res.Receipt['steps']['step1']['clipboard']['sequence_delta_is_one'] $false "Mutant 10 intermediate sequence_delta_is_one=false"
+        Assert-Equal $m10Res.ExitCode 0 "Mutant 10 exits 0 PASS with sequence_delta=0"
+        Assert-Equal $m10Res.Receipt['verdict'] 'PASS' "Mutant 10 verdict PASS with sequence_delta=0"
+        Write-Output "  mutant M10 PASS: dropped sequence_delta>=1 check accepted delta=0 as PASS"
+
+        # Mutant 11 (OC3): Drop Touched conditional cleanup guard -> precondition fail wipes untouched user clipboard
+        $touchClrPat = 'if\s*\(\$clipboardTouchState\[''Touched''\]\s*-eq\s*\$true\)\s*\{\s*try\s*\{'
+        Assert-Equal ([regex]::Matches($runAst.Extent.Text, $touchClrPat)).Count 1 "exact single finally Touched Clear guard"
+        $mutTouchText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutTouch') -replace $touchClrPat, 'if ($true) { try {'
+        . ([scriptblock]::Create($mutTouchText))
+        $wsM11 = New-MockOsClipWorkspace -Name 'ws-mut11'
+        $clipM11 = New-MockClipboardAdapter -PreExistingText 'USER_CLIPBOARD_KEEP' -PreExistingOwnerPid 0
+        $stM11 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $m11Res = Invoke-OsClipboardRunMutTouch -RepoRoot $wsM11.Root -Mode 'cohost_copy' -Label 'mut11' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 10 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM11.Opened = $true; $stM11.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM11.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM11.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ throw 'driver must not run' }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM11 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St -AnyOccluder $true) }) -InjectedClipboardOps $clipM11.Ops
+        Assert-Equal $m11Res.ExitCode 3 "Mutant 11 intermediate precondition exits 3"
+        Assert-Equal $clipM11.State.SetCalls 0 "Mutant 11 intermediate SetCalls=0 (clipboard untouched)"
+        Assert-Equal $clipM11.State.ClearCalls 1 "Mutant 11 unconditionally ran Clear on untouched clipboard"
+        Assert-Equal $clipM11.State.Text $null "Mutant 11 wiped USER_CLIPBOARD_KEEP"
+        Write-Output "  mutant M11 PASS: dropped Touched guard wiped untouched pre-existing clipboard"
+
+        # Mutant 12 (OC3): Invert verdict priority (RUN_INVALID_OCCLUDED before ERROR) -> cleanup error masked as exit 4
+        $priPat = '\$verdict\s*=\s*if\s*\(-not\s*\$overallInfraOk\)\s*\{\s*''ERROR''\s*\}\s*elseif\s*\(\$overallRunInvalidOccluded\)\s*\{\s*''RUN_INVALID_OCCLUDED''\s*\}'
+        Assert-Equal ([regex]::Matches($runAst.Extent.Text, $priPat)).Count 1 "exact single verdict precedence branch"
+        $mutPriText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutPri') -replace $priPat, '$verdict = if ($overallRunInvalidOccluded) { ''RUN_INVALID_OCCLUDED'' } elseif (-not $overallInfraOk) { ''ERROR'' }'
+        . ([scriptblock]::Create($mutPriText))
+        $wsM12 = New-MockOsClipWorkspace -Name 'ws-mut12'
+        $clipM12 = New-MockClipboardAdapter
+        $clipM12.State.ThrowOnClear = $true
+        $stM12 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $chDurDrvM12 = Join-Path $scratchDir 'mut12-dur.ps1'
+        "Start-Sleep -Milliseconds 450`r`nWrite-Output '### Result'`r`nWrite-Output '$chJson'`r`n" | Set-Content -LiteralPath $chDurDrvM12 -Encoding UTF8
+        $m12Res = Invoke-OsClipboardRunMutPri -RepoRoot $wsM12.Root -Mode 'cohost_copy' -Label 'mut12' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM12.Opened = $true; $stM12.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM12.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM12.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM12 -Text $chValidText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDurDrvM12) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM12 -InjectedObserverRunner ({ param($St) if ($St -ceq 'during_probe') { return (New-MockObserverSample -StageName 'during_probe' -AnyOccluder $true) }; return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM12.Ops
+        Assert-Equal $m12Res.Receipt['cleanup_ok'] $false "Mutant 12 intermediate cleanup_ok=false"
+        Assert-Equal $m12Res.Receipt['cleanup_error'] 'CLIPBOARD_CLEAR_FAILED' "Mutant 12 intermediate cleanup_error=CLIPBOARD_CLEAR_FAILED"
+        Assert-Equal $m12Res.Receipt['run_invalid_occluded'] $true "Mutant 12 intermediate run_invalid_occluded=true"
+        Assert-Equal $m12Res.Receipt['verdict'] 'RUN_INVALID_OCCLUDED' "Mutant 12 masked ERROR as RUN_INVALID_OCCLUDED"
+        Assert-Equal $m12Res.ExitCode 4 "Mutant 12 masked exit 1 as exit 4"
+        Write-Output "  mutant M12 PASS: reordered verdict precedence masked cleanup ERROR behind exit 4"
+
+        # Mutant 13 (OC4): Stub private driver cleanup -> private .js driver containing secret remains on disk
+        $privClrPat = '\$privateDriverDeletedVerified\s*=\s*Remove-VerifiedPrivateRunArtifacts\s*-PrivateDirFull\s*\$privateSubDirFull\s*-ExplicitFilePaths\s*\$privateDriverPathsCreated\.ToArray\(\)'
+        Assert-Equal ([regex]::Matches($runAst.Extent.Text, $privClrPat)).Count 1 "exact single Remove-VerifiedPrivateRunArtifacts call"
+        $mutPrivText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutPriv') -replace $privClrPat, '$privateDriverDeletedVerified = $true'
+        . ([scriptblock]::Create($mutPrivText))
+        $m13Canaries = [ordered]@{ bank_code = 'M13_BANK'; account_number = 'M13_ACCT_777'; account_name = 'M13_OWNER'; reference = 'M13_REF_888' }
+        $wsM13 = New-MockOsClipWorkspace -Name 'ws-mut13' -ExpectedReceiver $m13Canaries
+        $clipM13 = New-MockClipboardAdapter
+        $stM13 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
+        $m13S1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $m13S2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0 } } | ConvertTo-Json -Compress)
+        $m13S1Drv = Join-Path $scratchDir 'mut13-s1.ps1'
+        $m13S2Drv = Join-Path $scratchDir 'mut13-s2.ps1'
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$m13S1Json'`r`n" | Set-Content -LiteralPath $m13S1Drv -Encoding UTF8
+        "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$m13S2Json'`r`n" | Set-Content -LiteralPath $m13S2Drv -Encoding UTF8
+        $m13Res = Invoke-OsClipboardRunMutPriv -RepoRoot $wsM13.Root -Mode 'guest_qr' -Label 'mut13' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM13.Opened = $true; $stM13.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM13.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM13.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) $fn = ($Ar | Where-Object { $_ -like '--filename=*' } | Select-Object -First 1); if ($fn -like '*step2*') { Set-MockClipboardWrite -Adapter $clipM13 -Text $m13Canaries.reference -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $m13S2Drv) -WorkDir $W) }; Set-MockClipboardWrite -Adapter $clipM13 -Text $m13Canaries.account_number -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $m13S1Drv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM13 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM13.Ops
+        $m13LeftJs = @(Get-ChildItem -LiteralPath (Join-Path $wsM13.Root '.build') -Recurse -Filter '*.js' -File)
+        Assert-Equal $m13Res.Receipt['private_driver_deleted_verified'] $true "Mutant 13 intermediate claimed private_driver_deleted_verified=true"
+        Assert-Equal $m13Res.ExitCode 0 "Mutant 13 intermediate exited 0 PASS"
+        Assert-True ($m13LeftJs.Count -ge 1) "Mutant 13 left private .js driver files on disk ($($m13LeftJs.Count))"
+        $m13Joined = ($m13LeftJs | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName, [System.Text.UTF8Encoding]::new($false)) }) -join "`n"
+        Assert-True ($m13Joined.Contains('M13_ACCT_777')) "Mutant 13 leaked secret M13_ACCT_777 in leftover ephemeral .js driver"
+        Write-Output "  mutant M13 PASS: stubbed private cleanup left M13_ACCT_777 inside disk .js driver"
+
+        # Mutant 14 (OC8): Revert ASCII phone boundary to .NET \b -> misses 'số0912345678' and leaks PASS
+        $phonePat = [regex]::Escape('(?<![A-Za-z0-9_])0[0-9]{8,10}(?![A-Za-z0-9_])')
+        Assert-Equal ([regex]::Matches($chOracleAst.Extent.Text, $phonePat)).Count 1 "exact single ASCII phone boundary regex"
+        $mutPhoneText = ($chOracleAst.Extent.Text -replace 'function\s+Test-CohostClipboardOracle', 'function Test-CohostClipboardOracleMutPhone') -replace $phonePat, '\b0[0-9]{8,10}\b'
+        . ([scriptblock]::Create($mutPhoneText))
+        $unicodePhoneInput = $chValidText + "`ns" + [char]0x1ED1 + '0912345678'
+        $m14Out = Test-CohostClipboardOracleMutPhone -Text $unicodePhoneInput
+        Assert-Equal $m14Out['forbidden_match_count'] 0 "Mutant 14 intermediate .NET \b missed Unicode-adjacent phone"
+        Assert-Equal $m14Out['oracle_ok'] $true "Mutant 14 falsely passed oracle_ok=true on s[1ED1]0912345678"
+        Write-Output "  mutant M14 PASS: .NET \b boundary mutant missed Unicode-adjacent phone digits"
+
+        # Mutant 15 (OC10): Drop vietqr_escaped_count > 0 check -> escaped VietQR request falsely validates
+        $vqEscPat = 'if\s*\(\$escCnt\s*-gt\s*0\)\s*\{'
+        Assert-Equal ([regex]::Matches($payAst.Extent.Text, $vqEscPat)).Count 1 "exact single vietqr_escaped_count check"
+        $mutVqText = ($payAst.Extent.Text -replace 'function\s+Test-OsClipboardDriverPayload', 'function Test-OsClipboardDriverPayloadMutVq') -replace $vqEscPat, 'if ($false) {'
+        . ([scriptblock]::Create($mutVqText))
+        $m15Out = Test-OsClipboardDriverPayloadMutVq -ParsedObject @{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_abort_count = 1; vietqr_seen_count = 2; vietqr_escaped_count = 1 } } -ExpectedStep 'guest_copy_account'
+        Assert-Equal $m15Out['vietqr_block']['vietqr_escaped_count'] 1 "Mutant 15 intermediate vietqr_escaped_count=1 preserved"
+        Assert-Equal $m15Out['valid'] $true "Mutant 15 falsely returned valid=true when VietQR escaped"
+        Write-Output "  mutant M15 PASS: dropped vietqr_escaped_count>0 check accepted escaped VietQR request"
     }
 } finally {
     if (Test-Path -LiteralPath $scratchDir) {

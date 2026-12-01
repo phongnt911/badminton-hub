@@ -131,12 +131,67 @@ async page => {
   page.on('console', onConsole);
   page.on('pageerror', onPageError);
 
-  let vietqrRouteInstalled = false;
-  let routeAbortCount = 0;
-  const vietqrRouteHandler = async route => {
-    routeAbortCount++;
-    await route.abort();
-  };
+  const VIETQR_GUARD_SYM = Symbol.for('bh07.vietqrGuard');
+  const ctx = (typeof page.context === 'function') ? page.context() : null;
+
+  function isVietqrRequest(req) {
+    try {
+      const urlStr = req && typeof req.url === 'function' ? req.url() : '';
+      return new URL(urlStr).hostname.toLowerCase() === 'img.vietqr.io';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function ensureGuestContextVietqrGuard(mustAlreadyExist) {
+    if (!ctx || typeof ctx.route !== 'function' || typeof ctx.on !== 'function') {
+      throw new Error('Guard failed: Playwright BrowserContext with route and listeners is required');
+    }
+    const existing = ctx[VIETQR_GUARD_SYM];
+    if (mustAlreadyExist) {
+      if (!existing || existing.installed !== true || existing.scope !== 'context' || existing.keptActive !== true) {
+        throw new Error('Guard failed: persistent VietQR context route is not active');
+      }
+      return existing;
+    }
+    if (existing && existing.installed === true) {
+      return existing;
+    }
+    const guard = {
+      installed: true,
+      scope: 'context',
+      pattern: VIETQR_ROUTE_PATTERN,
+      routeAbortCount: 0,
+      seenCount: 0,
+      escapedCount: 0,
+      keptActive: true,
+      abortedReqs: new WeakSet(),
+    };
+    ctx.on('request', req => {
+      if (isVietqrRequest(req)) {
+        guard.seenCount++;
+      }
+    });
+    ctx.on('requestfinished', req => {
+      if (isVietqrRequest(req) && !guard.abortedReqs.has(req)) {
+        guard.escapedCount++;
+      }
+    });
+    ctx.on('requestfailed', req => {
+      if (isVietqrRequest(req) && !guard.abortedReqs.has(req)) {
+        guard.escapedCount++;
+      }
+    });
+    await ctx.route(VIETQR_ROUTE_PATTERN, async route => {
+      guard.routeAbortCount++;
+      if (route && typeof route.request === 'function') {
+        guard.abortedReqs.add(route.request());
+      }
+      await route.abort();
+    });
+    ctx[VIETQR_GUARD_SYM] = guard;
+    return guard;
+  }
 
   function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -367,11 +422,10 @@ async page => {
     }
 
     if (STEP === 'guest_copy_account') {
-      await bootstrapFreshGuestAndLogin(GUEST_EMAIL, GUEST_EMAIL);
+      // Install context-level persistent VietQR block BEFORE any navigation; kept active until browser close
+      const guestGuard = await ensureGuestContextVietqrGuard(false);
 
-      // Abort ONLY external VietQR image requests while preserving local API untouched
-      await page.route(VIETQR_ROUTE_PATTERN, vietqrRouteHandler);
-      vietqrRouteInstalled = true;
+      await bootstrapFreshGuestAndLogin(GUEST_EMAIL, GUEST_EMAIL);
 
       await page.goto(SESSION_URL);
       assertLoopbackOrigin();
@@ -414,7 +468,10 @@ async page => {
         throw new Error('Guest A own-fee mismatch: expected due=100000, paid=0, outstanding=100000');
       }
 
-      if (routeAbortCount < 1) {
+      if (guestGuard.escapedCount > 0) {
+        throw new Error('VietQR request escaped context route block');
+      }
+      if (guestGuard.routeAbortCount < 1) {
         throw new Error('Expected at least one aborted https://img.vietqr.io/** request');
       }
 
@@ -456,6 +513,10 @@ async page => {
         throw new Error('Document timeOrigin changed unexpectedly during guest_copy_account');
       }
 
+      if (guestGuard.escapedCount > 0) {
+        throw new Error('VietQR request escaped context route block during guest_copy_account');
+      }
+
       return {
         ok: true,
         step: STEP,
@@ -467,14 +528,23 @@ async page => {
         expected_info_matched: true,
         manual_notice_verified: true,
         payment_not_submitted: true,
-        abort_count: routeAbortCount,
+        abort_count: guestGuard.routeAbortCount,
+        vietqr_block: {
+          route_scope: guestGuard.scope,
+          route_kept_active_after_step: guestGuard.keptActive,
+          route_abort_count: guestGuard.routeAbortCount,
+          vietqr_seen_count: guestGuard.seenCount,
+          vietqr_escaped_count: guestGuard.escapedCount,
+        },
         recorded_console_summary: consoleSummary,
       };
     }
 
-    // STEP === 'guest_copy_reference': NO navigation; stay on same document & screen
-    await page.route(VIETQR_ROUTE_PATTERN, vietqrRouteHandler);
-    vietqrRouteInstalled = true;
+    // STEP === 'guest_copy_reference': NO navigation; verify persistent context route stayed active
+    const guestStep2Guard = await ensureGuestContextVietqrGuard(true);
+    if (guestStep2Guard.escapedCount > 0) {
+      throw new Error('VietQR request escaped context route block before guest_copy_reference');
+    }
 
     await assertGuestStep2Continuity();
     await enableAccessibility();
@@ -508,6 +578,9 @@ async page => {
     );
 
     const docOriginFinal = await assertGuestStep2Continuity();
+    if (guestStep2Guard.escapedCount > 0) {
+      throw new Error('VietQR request escaped context route block during guest_copy_reference');
+    }
     return {
       ok: true,
       step: STEP,
@@ -516,6 +589,14 @@ async page => {
       url_origin: expectedBase.origin,
       session_id: SESSION_ID,
       payment_not_submitted: true,
+      abort_count: guestStep2Guard.routeAbortCount,
+      vietqr_block: {
+        route_scope: guestStep2Guard.scope,
+        route_kept_active_after_step: guestStep2Guard.keptActive,
+        route_abort_count: guestStep2Guard.routeAbortCount,
+        vietqr_seen_count: guestStep2Guard.seenCount,
+        vietqr_escaped_count: guestStep2Guard.escapedCount,
+      },
       recorded_console_summary: consoleSummary,
     };
   } catch (err) {
@@ -528,13 +609,7 @@ async page => {
     throw err;
   } finally {
     const cleanupFailures = [];
-    if (vietqrRouteInstalled) {
-      try {
-        await page.unroute(VIETQR_ROUTE_PATTERN, vietqrRouteHandler);
-      } catch (_) {
-        cleanupFailures.push('unroute(vietqr)');
-      }
-    }
+    // Persistent VietQR context route is intentionally retained until browser/session closes
     try {
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
