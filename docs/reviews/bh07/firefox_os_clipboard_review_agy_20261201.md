@@ -1,5 +1,7 @@
 # Review độc lập các bản sửa trực tiếp của Codex — Gói đo Firefox headed OS clipboard Windows
 
+**Vòng 2 (`d19c7b9`) — Đạt cho phạm vi các bản sửa trực tiếp của Codex (`247abaa`, `aa638b5`, `91b540c`, `d19c7b9`) và đính chính AR2 (`2dbefb2`).** Cả AR1 và AR2 đã đóng; **0 phát hiện còn mở (P0: 0, P1: 0, P2: 0)**. Giữ nguyên phạm vi: AGY là tác giả các vòng trước `1f8825f`, smoke Win32 thật và runtime Firefox headed thật **NOT RUN** từ reviewer; full V2/V2b/BH-07/V8 chưa nghiệm thu, không merge/deploy/pilot/BH-08.
+
 ## 1. Phạm vi và SHA
 
 - **Nhánh:** `feat/bh07-completion-local` (HEAD checkout tại `7fb6164`; các commit sau `91b540c` không sửa 4 file script trong phạm vi).
@@ -77,3 +79,46 @@
 **Chưa đạt** cho phạm vi các bản sửa trực tiếp của Codex (`247abaa`, `aa638b5`, `91b540c`) — **P0: 0, P1: 0, P2: 2 (AR1, AR2)**.
 
 Logic production của cả 3 bản sửa trực tiếp đều đúng, tối thiểu, fail-closed và không có rò rỉ dữ liệu riêng tư; tuy nhiên còn 2 phát hiện P2 về độ phủ control `osclip_oc14` (AR1) và độ chính xác câu chữ/chú thích truy vết runtime r9 (AR2) cần đóng trước khi chốt Đạt.
+
+---
+
+## Vòng 2 (d19c7b9)
+
+- **Tested SHA:** `d19c7b9583510277ab38a251b1866820598e2cf3` (`d19c7b9`), base `2dbefb2`, nhánh `feat/bh07-completion-local`.
+- **Phạm vi vòng 2:** Kiểm chứng bản sửa trực tiếp AR1 của Codex trong `scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1` (`d19c7b9`), đính chính câu chữ AR2 của điều phối viên trong `docs/reviews/bh07/firefox_os_clipboard_handoff_20261201.md` (`2dbefb2` + `d19c7b9`), chạy lại bộ controls và đối chiếu log điều phối viên (`.build/osclip-review/controls_r6.log`, `.build/osclip-review/controls_ar1_mutant.log`).
+- **Giới hạn độc lập:** Giữ nguyên giới hạn vòng 1 — AGY độc lập với các bản sửa trực tiếp của Codex (`247abaa`, `aa638b5`, `91b540c`, `d19c7b9`) và bản sửa tài liệu của điều phối viên (`2dbefb2`), không độc lập với phần code AGY trước `1f8825f`.
+
+### Lệnh đã chạy và đối chiếu bằng chứng
+
+| Lệnh / phép kiểm | Kết quả |
+|---|---|
+| `git status --short` | Exit `0`; không có sửa đổi code/harness/evidence ngoài phạm vi (có `docs/reviews/bh07/v8_packet_20261201_review.md` và `.codex/anti-v4-read-session.local.json` sẵn từ ngoài gói). |
+| `git log --oneline -15` | Exit `0`; HEAD tại `d19c7b9`, ngay sau `2dbefb2`. |
+| `git show --stat d19c7b9` và `git diff 2dbefb2 d19c7b9 --stat` | Exit `0`; đúng 3 file thay đổi (`firefox_headed_os_clipboard_controls.ps1` +24/-4, `firefox_os_clipboard_handoff_20261201.md` +11, thêm báo cáo vòng 1 `firefox_os_clipboard_review_agy_20261201.md`). Không đụng harness, template, smoke hay 4 file hạ tầng. |
+| `git diff 2dbefb2 d19c7b9` | Exit `0`; đã đọc toàn bộ diff của AR1 trong `osclip_oc14` và mục bàn giao tương ứng. |
+| `pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1` | Exit `0`; `30/30` controls PASS (`failed_controls: 0`), `M1–M15` PASS. SHA-256 8/8 file khớp chính xác `.build/osclip-review/controls_r6.log`: 4 file hạ tầng, harness (`7872f58c...`), template (`bf726458...`, xác nhận đã khôi phục sau thử mutant thủ công) và smoke (`2818d07e...`) giữ nguyên byte so với `91b540c`; controls cập nhật sang `538dbd2d7a905f6627719cbb51ca63904f94f49fa256a9e48229df7c48869312`. |
+| Đọc `.build/osclip-review/controls_r6.log` và `.build/osclip-review/controls_ar1_mutant.log` | `controls_r6.log` khớp 8/8 SHA-256 và `30/30` PASS (`exit=0`). `controls_ar1_mutant.log` ghi nhận khi sửa thủ công template (`os_clipboard_template` đổi sang `4a643fd5...`), đúng `osclip_oc14_vietqr_fulfill_after_await_and_strict_counters` FAIL (`failed_controls: 1`) tại `AssertionError [ERR_ASSERTION]: OC14 fulfilled count while fulfill is pending (1 !== 0)`. |
+| `git show --stat 2dbefb2` | **Bị từ chối quyền** (ngoài allowlist lệnh); nội dung AR2 trong `firefox_os_clipboard_handoff_20261201.md` đã được đọc trực tiếp bằng công cụ đọc file. |
+
+### Trạng thái AR1 và AR2
+
+| ID | Mức vòng 1 | Trạng thái tại `d19c7b9` | Căn cứ xác minh |
+|---|---|---|---|
+| AR1 | P2 | **Đóng** | `scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1:2881-2889,2946,2959,2982-2993`. Probe Node gắn hook chỉ đọc `observeFulfilledCount(() => guard.routeFulfilledCount)` vào bản driver trong bộ nhớ (không sửa template production), khẳng định `readFulfilledCount() === 0` ngay khi `fulfill()` đang pending trong mọi outcome, bổ sung outcome `'stuck'` đòi `VIETQR_ROUTE_COUNTERS_INCOMPLETE`, và chạy sẵn mutant `earlyIncrement` (dời `guard.routeFulfilledCount++` lên trước `await route.fulfill(...)`) khẳng định bị bắt với `ERR_ASSERTION`, `actual: 1`, `expected: 0`, message `^OC14 fulfilled count while fulfill is pending`. Cả lượt tự chạy controls (`30/30` PASS) lẫn log mutant thủ công (`controls_ar1_mutant.log`) xác nhận cơ chế hoạt động thật. |
+| AR2 | P2 | **Đóng** | `docs/reviews/bh07/firefox_os_clipboard_handoff_20261201.md:238-240,245-247`. Đã đính chính rõ: (a) `cohost_copy` r9 chỉ kiểm kê sink, **không** quét canary (`private_canary_scan_performed=false` do không nạp file expected receiver), còn quét canary `0` match thuộc `guest_qr` (`private_canary_scan_performed=true`); (b) chú thích đầu `run_osclip_r9.ps1` (`runtime r1`, `247abaa`) được khai rõ là kế thừa từ mẫu trước trong khi giữ nguyên byte script lịch sử đã chạy và harness thực tế lúc chạy r9 là `91b540c`. |
+
+### Phát hiện mới
+
+| ID | P0/P1/P2 | file:dòng | Mô tả | Cách sửa |
+|---|---|---|---|---|
+| *(không có)* | — | — | Không phát hiện lỗi mới (P0/P1/P2) trong delta `2dbefb2..d19c7b9` hay đính chính AR2. | — |
+
+### NOT RUN
+
+- **Smoke Win32 thật** (không `-DryRun`), **runtime Firefox headed thật** (`cohost_copy`, `guest_qr`), kiểm soát egress `https://img.vietqr.io/**` ở mức mạng ngoài Playwright và phạm vi giữa hai bước Guest (`vietqr_inter_step_coverage` giữ trạng thái chưa xác minh).
+- **Docker, Supabase local/staging, SQL, producer `read_copy_qr_expected.py`, `flutter analyze` / `flutter test`.**
+- **QA độc lập cho runtime r9** và **nghiệm thu toàn V2 / V2b / BH-07 / V8**.
+
+### Kết luận vòng 2
+
+**Đạt** cho phạm vi các bản sửa trực tiếp của Codex (`247abaa`, `aa638b5`, `91b540c`, `d19c7b9`) và bản sửa tài liệu AR2 (`2dbefb2`) — **P0: 0, P1: 0, P2: 0 còn mở**. Toàn bộ V2 / V2b / BH-07 / V8 vẫn chưa nghiệm thu; không merge main / deploy / pilot / BH-08.
