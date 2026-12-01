@@ -1,5 +1,7 @@
 # Review độc lập tài liệu BH-07/V8 ngày 01/12/2026
 
+**Kết luận hiện hành — Vòng 2 (`f705801`).** Chưa đạt trong phạm vi docs. Còn mở 7 phát hiện (0 P0, 1 P1, 6 P2).
+
 ## Phạm vi và SHA
 
 Nhánh `feat/bh07-completion-local`. Base `7fb6164165b7a40f8f99fb1cf013b68b427bbf24`, candidate `0bbfbf57a40447dbc027971c6c6552de64679c8f`. Diff chỉ cập nhật entry 01/12 và các hàng V2, V8 của [ma trận](bh07_completion_status_20261110.md), đồng thời thêm [bảng quyết định 01/12](bh07_v8_risk_decision_packet_20261201.md). Đối chiếu đầu AGENTS.md, quy trình reviewer, [readiness §4.11](bh07_readiness.md#411-v8--nghiệm-thu-toàn-bh-07) và các cổng liên quan, cùng [bảng 10/11](bh07_v8_risk_decision_packet_20261110.md).
@@ -39,3 +41,47 @@ Nhánh `feat/bh07-completion-local`. Base `7fb6164165b7a40f8f99fb1cf013b68b427bb
 - Phần V2b ngoài các phạm vi đã đo, V3 managed backup/PITR/offsite, V5 release/restore, V6 ngoài phạm vi và V7 load/pilot chưa được kiểm chứng trong lượt này. V8 và các quyết định owner vẫn chưa hoàn tất.
 
 Chưa đạt trong phạm vi docs (0 P0, 3 P1, 7 P2).
+
+## Vòng 2 (f705801)
+
+Rà soát độc lập hai tài liệu tại `f70580150ed2c2cda081c6bab30c338b30116e8d`, so với commit cha `0bbfbf57a40447dbc027971c6c6552de64679c8f` trên nhánh `feat/bh07-completion-local`. Đối chiếu nội dung và nguồn ở đúng snapshot Git. Trong lúc rà, nhánh tiến tới `2dbefb2`, bổ sung hồ sơ Android và cập nhật bàn giao. Các thay đổi sau `f705801` và báo cáo AGY chưa được Git theo dõi nằm ngoài kết luận vòng này.
+
+### Lệnh và phép kiểm
+
+| Lệnh hoặc phép kiểm | Kết quả |
+|---|---|
+| `git status --short --branch`, `git rev-parse HEAD HEAD~1 f705801 f705801^`, `git diff --name-status f705801 HEAD` | Khi bắt đầu, HEAD khớp candidate và HEAD~1 khớp commit cha. Kiểm cuối xác định các file được cập nhật sau candidate. |
+| `git diff HEAD~1 f705801 -- docs/reviews/bh07/bh07_completion_status_20261110.md docs/reviews/bh07/bh07_v8_risk_decision_packet_20261201.md`, `git diff --name-status HEAD~1 f705801 -- docs/reviews/bh07/`, `git diff --check HEAD~1 f705801` | Delta gồm hai tài liệu mục tiêu và file review vòng 1 được thêm vào Git. Kiểm khoảng trắng exit 0. |
+| `git show f705801:<path>`, tách link Markdown và dùng `git ls-tree -r --name-only f705801 -- <đích>` | Đích file tồn tại cho 54/54 link của ma trận, 16/16 của bảng 01/12 và 14/14 của bảng 10/11. |
+| `git grep -n -E '^#{1,6} 4(\.| )' f705801 -- docs/reviews/bh07/bh07_readiness.md` | Cả 7 lượt dẫn `#L…` trong bảng 01/12 trỏ đúng heading. `#L147` → §4.3 (hai lượt), `#L155` → §4.4, `#L200` → §4.5, `#L216` → §4.7, `#L255` → §4.10, `#L263` → §4.11. Fragment theo tên heading §4.11 trong ma trận cũng khớp. Link ghi “readiness §4” ở đầu bảng dẫn đến file. Heading §4 ở dòng 120. |
+| `git rev-parse <revision>:<bảng-10/11>` với `7fb6164`, `0bbfbf5`, `f705801`, `git hash-object --no-filters <bảng-10/11>`, `git cat-file -s 8763e459ec997e6055c1ba75631573d8ee99506e` | Bản 10/11 giữ nguyên byte. Ba commit và file checkout thô cùng hash Git `8763e459ec997e6055c1ba75631573d8ee99506e`, 6.081 byte. |
+| `git diff --exit-code 0bbfbf5 f705801 -- <AGENTS, readiness và hồ sơ Firefox được dẫn>`, `git rev-parse <sha>^{commit}` | Các nguồn này giữ nguyên giữa hai commit. Các mốc `06185c5`, `6723411`, `91b540c` và `7589179` phân giải. Chrome smoke 10/11 và PASS của từng lượt Firefox khớp hồ sơ tương ứng. [Chrome](web_local_runtime_20261110.md#L7) · [Lifecycle](machine_handoff_20261201.md#L66) · [Clipboard r9](firefox_os_clipboard_handoff_20261201.md#L234) |
+| `git grep -n` tại `f705801` cho trạng thái AGY và emulator, `git ls-tree` cho báo cáo AGY, `git diff --name-status HEAD -- <bàn giao clipboard>` | Snapshot có bàn giao r9, chưa có blob báo cáo AGY. Các claim về yêu cầu 01/12 và tiến độ emulator chỉ xuất hiện trong hai tài liệu đang review. |
+
+### Trạng thái VP1–VP10
+
+| ID | Mức | Trạng thái | Đối chiếu và cách sửa phần còn mở |
+|---|---|---|---|
+| VP1 | P1 | Đóng | Văn bản chính thức theo từng cổng có đủ lý do, ranh giới, giảm thiểu, giới hạn, thời điểm, người ban hành và phạm vi. Reviewer độc lập chốt ở V8. Nhãn kỹ thuật và giới hạn ủy quyền được giữ. [Bảng 01/12:3](bh07_v8_risk_decision_packet_20261201.md#L3) · [Dòng 35](bh07_v8_risk_decision_packet_20261201.md#L35) · [Readiness §4.11](bh07_readiness.md#L263) |
+| VP2 | P1 | Mở | Đã tách restore thủ công thành bằng chứng từng phần và khôi phục giới hạn B. Cột A còn ghi “bằng chứng cấu hình offsite/encryption/retention” trong danh sách tự mô tả là điều kiện đầy đủ. §4.5 yêu cầu cả cấu hình và phép kiểm. Bổ sung kiểm chứng offsite, mã hóa và thực thi retention bên cạnh bằng chứng cấu hình. [Bảng 01/12:29](bh07_v8_risk_decision_packet_20261201.md#L29) · [Readiness:204](bh07_readiness.md#L204) |
+| VP3 | P1 | Đóng | V5 A có target, cửa sổ, chi phí nếu có, restore point, runbook, restore/deploy, smoke, count/invariant, RTO/RPO thực đo và thử rollback. B đã khôi phục các điều kiện trước release. [Bảng 01/12:30](bh07_v8_risk_decision_packet_20261201.md#L30) · [Readiness §4.7](bh07_readiness.md#L216) |
+| VP4 | P2 | Mở | Các mô tả lifecycle đã giới hạn đúng một lượt mỗi config, pref có bằng chứng ở config và độ che 1.0 ở 33 mẫu của lượt r3. Liên kết ghi “mục 6” và “mục 7–8” vẫn cùng trỏ đầu file, nên phần dẫn thẳng đến mục được yêu cầu ở vòng 1 còn thiếu. Gắn `#L66` cho mục 6 và `#L75` cho mục 7–8 ở cả hai tài liệu. Phạm vi câu chốt Đạt ở phần mở đầu có phát hiện riêng VP11. [Ma trận:1](bh07_completion_status_20261110.md#L1) · [Bảng 01/12:8](bh07_v8_risk_decision_packet_20261201.md#L8) · [Mục 6](machine_handoff_20261201.md#L66) · [Mục 7](machine_handoff_20261201.md#L75) · [Mục 8](machine_handoff_20261201.md#L82) |
+| VP5 | P2 | Mở | Bàn giao tại candidate hỗ trợ PASS r9 và ghi tình trạng review sau khi Codex sửa. Cụm “đã giao AGY review ngày 01/12, chưa có báo cáo” thiếu bản ghi giao việc tại SHA này. Trong cây làm việc có báo cáo AGY chưa tracked cho delta đến `91b540c` và bàn giao đang sửa nhắc AR1/AR2. Bỏ cụm trong ngoặc hoặc dẫn báo cáo/bản ghi đã lưu, ghi SHA và verdict đúng thời điểm, giữ ranh giới giữa review source/artifact và QA runtime. Đồng bộ trạng thái với ma trận khi dùng nguồn đó. [Bảng 01/12:10](bh07_v8_risk_decision_packet_20261201.md#L10) · [Bàn giao:242](firefox_os_clipboard_handoff_20261201.md#L242) |
+| VP6 | P2 | Mở | Bảng đã ghi smoke cũ và matrix chưa chạy, đồng thời làm rõ điều kiện owner chấp thuận dùng emulator. Hàng V2 trong ma trận vẫn kết thúc “Android dừng theo owner” dù cùng hàng ghi yêu cầu dựng mới. Câu trích trong phiên điều phối và claim SDK/emulator đang cài chưa có nguồn độc lập trong candidate. Đánh dấu lệnh dừng là lịch sử, dẫn bản ghi yêu cầu và log thiết lập nếu có. Trong khi chờ nguồn, ghi đây là tường thuật của điều phối viên và giữ matrix chưa chạy. [Ma trận:27](bh07_completion_status_20261110.md#L27) · [Bảng 01/12:11](bh07_v8_risk_decision_packet_20261201.md#L11) · [Dòng 26](bh07_v8_risk_decision_packet_20261201.md#L26) · [Readiness §4.3](bh07_readiness.md#L147) |
+| VP7 | P2 | Đóng | Mục “Quyết định còn thiếu” dẫn bảng 01/12 hiện hành, gọi bảng 10/11 là lịch sử. Hash thô của bản cũ khớp cả ba commit. [Ma trận:75](bh07_completion_status_20261110.md#L75) |
+| VP8 | P2 | Mở | Đã thêm hàng desktop, nêu ca còn thiếu cho iOS/Android và gắn mốc lịch sử cho verdict Firefox cũ. B của hàng QA Firefox còn thiếu ranh giới được yêu cầu ở vòng 1 ngay tại lựa chọn. Ghi B chỉ xử lý phần thiếu QA độc lập của các lượt lifecycle/clipboard 01/12. Các FAIL lịch sử và phần matrix chưa đo giữ nguyên trạng thái. [Bảng 01/12:24](bh07_v8_risk_decision_packet_20261201.md#L24) · [Dòng 27](bh07_v8_risk_decision_packet_20261201.md#L27) · [Readiness:275](bh07_readiness.md#L275) |
+| VP9 | P2 | Mở | A đã nêu profile, đổi actor, full listener, Dart VM, auditor, cleanup và review. B đã nêu rủi ro tồn lưu, rendered retention và quản lý dump theo receipt. B còn thiếu biện pháp giám sát client đi kèm lựa chọn chấp nhận rủi ro theo §4.4. Thêm yêu cầu owner ghi biện pháp đó trong văn bản riêng của V2b. [Bảng 01/12:28](bh07_v8_risk_decision_packet_20261201.md#L28) · [Readiness:198](bh07_readiness.md#L198) |
+| VP10 | P2 | Đóng | V7 A có staging production-like với dữ liệu ẩn danh, workload, SLO, RTO/RPO, rollback, support/on-call, phạm vi pilot và phê duyệt target/chi phí. B yêu cầu đáp ứng và review A trước quyết định mở pilot riêng. [Bảng 01/12:31](bh07_v8_risk_decision_packet_20261201.md#L31) · [Readiness §4.10](bh07_readiness.md#L255) |
+
+### Phát hiện mới
+
+| ID | P0/P1/P2 | file:dòng | Mô tả | Cách sửa |
+|---|---|---|---|---|
+| VP11 | P2 | [bh07_v8_risk_decision_packet_20261201.md:7](bh07_v8_risk_decision_packet_20261201.md#L7) | Câu mới “Codex xhigh chốt Đạt cho hồ sơ ghi nhận” đứng trước danh sách có cả clipboard r9, nên người đọc có thể hiểu verdict Đạt bao trùm cả hồ sơ clipboard. Hai review chốt Đạt chỉ áp dụng cho ghi nhận lifecycle mục 6–8. Nguồn r9 ghi PASS runtime do điều phối viên chạy, sau bản sửa trực tiếp của Codex. | Gắn câu chốt Đạt riêng vào hai mục lifecycle hoặc ghi rõ phạm vi “hồ sơ lifecycle mục 6–8” ngay trong câu dẫn. Giữ clipboard r9 với verdict runtime và trạng thái review riêng. [Review mục 6](firefox_lifecycle_2p_newmachine_review_20261201.md#L90) · [Review mục 7–8](firefox_lifecycle_poff_newmachine_review_20261201.md#L102) · [Clipboard r9](firefox_os_clipboard_handoff_20261201.md#L234) |
+
+### NOT RUN
+
+- Vòng 2 chưa chạy lại Firefox/Playwright, controls, Win32 clipboard, Android/iOS/Safari, Flutter build/analyze/test, Docker, DB runner hay HTTP/SQL. Các kết quả Firefox được dẫn là runtime kế thừa. QA runtime Firefox độc lập, hiệu lực pref trong trình duyệt, trạng thái che giữa các mẫu và độ phủ route VietQR giữa hai bước Guest chưa được xác minh.
+- Chưa xác minh log cài SDK/AVD hoặc chạy matrix Android. Coverage V2b còn thiếu, V3 managed backup/PITR, V5 release/restore và V7 load/pilot giữ trạng thái kỹ thuật hiện có. V6 ngoài phạm vi. V8 và các quyết định owner vẫn chưa hoàn tất.
+
+**Chưa đạt trong phạm vi docs tại `f705801` — còn mở 7 phát hiện (0 P0, 1 P1, 6 P2).**
