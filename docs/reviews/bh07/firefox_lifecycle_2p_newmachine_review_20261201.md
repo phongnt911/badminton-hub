@@ -1,6 +1,6 @@
 # Review độc lập ghi nhận Firefox lifecycle hai pha trên máy mới — 01/12/2026
 
-**Vòng 2 tại `1c3bfb8` — Chưa đạt trong phạm vi ghi nhận ở mục 6.** NM1–NM5 đã đóng về nội dung sau đối chiếu cục bộ. Còn NM6 (P2) vì bốn log được dẫn chưa có trong commit. Receipt xác nhận **PASS, exit 0** cho một lượt Firefox headed mặc định ở chế độ `precondition`.
+**Vòng 3 tại `06185c5` — Đạt trong phạm vi ghi nhận ở mục 6.** NM6 đã đóng sau khi đối chiếu bốn log với file cục bộ đã rà ở vòng 2 và kiểm các liên kết từ tree. Còn mở 0 P0, 0 P1, 0 P2. Receipt xác nhận **PASS, exit 0** cho một lượt Firefox headed mặc định ở chế độ `precondition`.
 
 ## Phạm vi và SHA
 
@@ -86,3 +86,30 @@ Codex đối chiếu độc lập mục 6 và bằng chứng lưu trên máy m�
 - Actor của audit và việc quy delta sequence cho sự kiện Auth cụ thể giữ NOT RUN. Các giới hạn runtime và nghiệm thu của vòng 1 tiếp tục áp dụng. Receipt vẫn PASS cho một lượt lifecycle local hai pha cùng phiên. QA trình duyệt độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa hoàn tất.
 
 **Chưa đạt cho phạm vi ghi nhận mục 6 tại `1c3bfb8` — còn mở 0 P0, 0 P1, 1 P2.**
+
+## Vòng 3 — xác minh NM6 (06185c5)
+
+| Lệnh hoặc phép kiểm tự chạy | Kết quả |
+|---|---|
+| `git rev-parse HEAD 06185c5 06185c5^ 1c3bfb8` và `git ls-tree -r 06185c5 -- docs/reviews/bh07/machine_newsetup_20261201_evidence/` | HEAD là `06185c5`, commit cha là `1c3bfb8`. Tree có đủ 6 blob gồm bốn log dưới đây, `controls_native_twophase_owner_run.txt` và `run_2p_nm_r1.ps1`. |
+| `git show 06185c5:docs/reviews/bh07/machine_handoff_20261201.md` và `git cat-file -t 06185c5:<đích>` cho mỗi liên kết evidence ở mục 6 | 8/8 lượt dẫn phân giải tới 6 blob trong tree. `env_check.log` được dẫn 3 lần, mỗi file còn lại được dẫn 1 lần. |
+| `python -I -c` lấy stdout dạng byte từ `git show 06185c5:<path>`, so trực tiếp với `Path.read_bytes()` và tính SHA-256 | 4/4 blob trùng từng byte với file cục bộ cùng đường dẫn đã rà ở vòng 2, kể cả ký tự xuống dòng và khoảng trắng cuối dòng. Hash đo ở vòng 3 tại bảng dưới. |
+| `python -I -c` quét bốn blob và đối chiếu giá trị cục bộ trong bộ nhớ | 0 kết quả mỗi loại cho UUID, JWT, Bearer, private key, mẫu khóa API và thông tin xác thực trong URL hoặc phép gán. 0 lần xuất hiện của 6 UUID từ seed/ownership r1, 2 JWT local, secret ký JWT và mật khẩu DB đã dùng để đối chiếu. Phép quét chỉ in số đếm, kích thước và hash. |
+| `git diff 1c3bfb8 06185c5 --stat` và `git diff --name-status 1c3bfb8 06185c5` | Đúng 5 file, gồm 4 log thêm mới và 1 file review được cập nhật. |
+| `git diff --check 1c3bfb8 06185c5` và `git -c core.whitespace=cr-at-eol diff --check 1c3bfb8 06185c5` | Cả hai trả exit 2. Lệnh đầu báo 24 dòng CRLF trong log guarded và 2 dòng có dấu cách cuối dòng trong log môi trường và analyze. Lệnh sau chỉ báo 2 dòng có dấu cách. Các byte này đều có trong log cục bộ đã đối chiếu. |
+
+| Log | Byte | SHA-256 của blob và file cục bộ |
+|---|---:|---|
+| `controls_guarded_owner_run.log` | 1959 | `95f50eb4581d7af401580b38814c6c797758ad863b56ab9ef668e42f1dfac9a9` |
+| `env_check.log` | 1689 | `421c53dd8a91c98d68d374e061c8945b221adc94ee9d2fae1d123fce530f7281` |
+| `flutter_analyze.log` | 104 | `96c169df8d8e9bd5cd07847226c1b967f439fe08774af2d6f93985ffba84f627` |
+| `flutter_test_tail.log` | 316 | `abd3b7494ef8e2365f08ee4ec32abd47bd04ff7718c623429cd9a8bc12234f98` |
+
+**NM6 (P2) — Đóng.** Tree `06185c5` chứa đủ bốn log từng thiếu. Kết quả vòng 2 cho NM1–NM5 được giữ nguyên.
+
+### NOT RUN
+
+- Vòng 3 chỉ kiểm Git và artifact đã lưu. Chưa chạy lại Firefox/Playwright, harness, controls, Docker/HTTP/SQL, fixture, setup hoặc Flutter build/analyze/test.
+- Các mục NOT RUN ở vòng 2 tiếp tục áp dụng, gồm transcript gốc và exit code native/twophase, actor của audit và quy delta sequence cho một sự kiện Auth cụ thể. QA trình duyệt độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa hoàn tất.
+
+**Đạt cho phạm vi ghi nhận mục 6 tại `06185c5` — còn mở 0 P0, 0 P1, 0 P2.**
