@@ -2,7 +2,38 @@
 # Dot-sourced by android_lifecycle_run.ps1 and android_lifecycle_controls.ps1.
 # Never logs private values (passwords, raw XML, raw UUIDs, or secret inputs).
 
-$script:AndroidUiDumpDevicePath = '/sdcard/bh07_ui_dump.xml'
+$script:AndroidUiDumpDevicePath = '/data/local/tmp/bh07_ui_dump_default.xml'
+
+function Set-AndroidUiDumpDevicePath {
+    param([string]$RunToken)
+    $clean = if ([string]::IsNullOrWhiteSpace($RunToken)) { 'default' } else { ($RunToken -replace '[^a-zA-Z0-9_-]', '') }
+    if ($clean.Length -lt 4) { $clean = 'default' }
+    if ($clean.Length -gt 32) { $clean = $clean.Substring(0, 32) }
+    $script:AndroidUiDumpDevicePath = "/data/local/tmp/bh07_ui_dump_${clean}.xml"
+    return $script:AndroidUiDumpDevicePath
+}
+
+function Remove-AndroidUiDumpFile {
+    param(
+        [string]$AdbExe,
+        [string]$DeviceSerial,
+        [int]$TimeoutMs = 5000,
+        [scriptblock]$InjectedAdbRunner = $null
+    )
+    $dumpPath = $script:AndroidUiDumpDevicePath
+    if ($dumpPath -cnotmatch '\A/data/local/tmp/bh07_ui_dump_[a-zA-Z0-9_-]{4,32}\.xml\Z') {
+        Fail-AndroidUi 'UI_DUMP_CLEANUP_FAILED' 'Refuse removing non-private UI dump path'
+    }
+    $rmRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'rm', '-f', $dumpPath) -TimeoutMs $TimeoutMs -ActionTag 'ui-dump-rm' -InjectedAdbRunner $InjectedAdbRunner
+    if ($rmRes.ExitCode -ne 0) {
+        Fail-AndroidUi 'UI_DUMP_CLEANUP_FAILED' 'adb rm failed for private UI dump file'
+    }
+    $chkRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'sh', '-c', "test ! -e '$dumpPath' && echo ABSENT || echo PRESENT") -TimeoutMs $TimeoutMs -ActionTag 'ui-dump-verify-absent' -InjectedAdbRunner $InjectedAdbRunner
+    if ($chkRes.ExitCode -ne 0 -or $chkRes.StdOut.Trim() -cne 'ABSENT') {
+        Fail-AndroidUi 'UI_DUMP_CLEANUP_FAILED' 'Private UI dump file still present or verification failed'
+    }
+    return $true
+}
 
 function Fail-AndroidUi {
     param(
@@ -137,16 +168,105 @@ function Invoke-AdbCommand {
     }
 }
 
+function Get-LocalFileSha256Lower {
+    param([string]$FilePath)
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or (-not (Test-Path -LiteralPath $FilePath -PathType Leaf))) {
+        Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Expected local file missing for SHA-256 verification'
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Assert-AndroidDeviceReady {
     param(
         [string]$AdbExe,
         [string]$DeviceSerial,
         [int]$TimeoutMs = 10000,
+        [string]$ExpectedAvdName = 'bh07_api36',
+        [string]$PackageName = 'com.badmintonhub.badminton_hub',
+        [string]$ExpectedApkFilePath = '',
+        [string]$LocalRuntimeConfigPath = '',
         [scriptblock]$InjectedAdbRunner = $null
     )
+    if ($DeviceSerial -cnotmatch '\Aemulator-\d+\z') {
+        Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' "Refuse non-emulator target serial '$DeviceSerial'"
+    }
     $res = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('get-state') -TimeoutMs $TimeoutMs -ActionTag 'get-state' -InjectedAdbRunner $InjectedAdbRunner
     if ($res.ExitCode -ne 0 -or $res.StdOut.Trim() -cne 'device') {
-        Fail-AndroidUi 'UI_DEVICE_NOT_READY' "Emulator or device '$DeviceSerial' is not in 'device' state"
+        Fail-AndroidUi 'UI_DEVICE_NOT_READY' "Emulator '$DeviceSerial' is not in 'device' state"
+    }
+
+    $qemuRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'getprop', 'ro.kernel.qemu') -TimeoutMs $TimeoutMs -ActionTag 'guard-qemu' -InjectedAdbRunner $InjectedAdbRunner
+    if ($qemuRes.ExitCode -ne 0 -or $qemuRes.StdOut.Trim() -cne '1') {
+        Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Target device is not an Android emulator (ro.kernel.qemu != 1)'
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedAvdName)) {
+        $avd = ''
+        foreach ($prop in @('ro.boot.qemu.avd_name', 'ro.kernel.qemu.avd_name')) {
+            $pRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'getprop', $prop) -TimeoutMs $TimeoutMs -ActionTag 'guard-avd-prop' -InjectedAdbRunner $InjectedAdbRunner
+            if ($pRes.ExitCode -eq 0 -and (-not [string]::IsNullOrWhiteSpace($pRes.StdOut))) {
+                $avd = $pRes.StdOut.Trim()
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($avd)) {
+            $emuRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('emu', 'avd', 'name') -TimeoutMs $TimeoutMs -ActionTag 'guard-emu-avd' -InjectedAdbRunner $InjectedAdbRunner
+            if ($emuRes.ExitCode -eq 0 -and (-not [string]::IsNullOrWhiteSpace($emuRes.StdOut))) {
+                $lines = @($emuRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -cne 'OK' })
+                if ($lines.Count -gt 0) { $avd = $lines[0] }
+            }
+        }
+        if ($avd -cne $ExpectedAvdName) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' "Emulator AVD mismatch (expected '$ExpectedAvdName')"
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($LocalRuntimeConfigPath)) {
+        if (-not (Test-Path -LiteralPath $LocalRuntimeConfigPath -PathType Leaf)) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Local Flutter runtime config missing'
+        }
+        try {
+            $cfg = [System.IO.File]::ReadAllText($LocalRuntimeConfigPath, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json -AsHashtable
+        } catch {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Malformed local Flutter runtime config JSON'
+        }
+        if ($cfg['APP_ENV'] -cne 'test' -or $cfg['SUPABASE_URL'] -cne 'http://127.0.0.1:54321' -or [string]::IsNullOrWhiteSpace([string]$cfg['SUPABASE_ANON_KEY'])) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Local Flutter runtime config does not target local test stack'
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedApkFilePath)) {
+        $expectedSha = Get-LocalFileSha256Lower -FilePath $ExpectedApkFilePath
+        $pmRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'pm', 'path', $PackageName) -TimeoutMs $TimeoutMs -ActionTag 'guard-pm-path' -InjectedAdbRunner $InjectedAdbRunner
+        if ($pmRes.ExitCode -ne 0) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' "Package '$PackageName' is not installed on target emulator"
+        }
+        $pkgLines = @($pmRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'package:*' })
+        if ($pkgLines.Count -ne 1) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' "Unexpected pm path count ($($pkgLines.Count)) for package '$PackageName'"
+        }
+        $remoteApkPath = $pkgLines[0].Substring(8).Trim()
+        if ($remoteApkPath -cnotmatch '\A/[A-Za-z0-9._/@-]+\.apk\z') {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Unexpected remote APK path format'
+        }
+        $shaRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'sha256sum', $remoteApkPath) -TimeoutMs $TimeoutMs -ActionTag 'guard-apk-sha256' -InjectedAdbRunner $InjectedAdbRunner
+        if ($shaRes.ExitCode -ne 0) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Failed to compute remote APK SHA-256'
+        }
+        $m = [regex]::Match($shaRes.StdOut.Trim(), '^([0-9a-fA-F]{64})\b')
+        if (-not $m.Success) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Malformed remote APK SHA-256 output'
+        }
+        $remoteSha = $m.Groups[1].Value.ToLowerInvariant()
+        if ($remoteSha -cne $expectedSha) {
+            Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Installed APK SHA-256 does not match local build/app/outputs/flutter-apk/app-debug.apk'
+        }
     }
 }
 
@@ -292,21 +412,45 @@ function Parse-AndroidUiXml {
     }
 }
 
+function Get-RemainingDeadlineMs {
+    param(
+        [Nullable[datetime]]$DeadlineUtc,
+        [int]$DefaultTimeoutMs = 15000,
+        [string]$TimeoutTag = 'ui_operation'
+    )
+    if ($null -eq $DeadlineUtc) {
+        return $DefaultTimeoutMs
+    }
+    $rem = [int][Math]::Floor(([datetime]$DeadlineUtc - [datetime]::UtcNow).TotalMilliseconds)
+    if ($rem -le 0) {
+        Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Shared deadline expired before '$TimeoutTag'"
+    }
+    return [Math]::Min($DefaultTimeoutMs, $rem)
+}
+
 function Get-AndroidUiDump {
     param(
         [string]$AdbExe,
         [string]$DeviceSerial,
         [int]$TimeoutMs = 15000,
+        [Nullable[datetime]]$DeadlineUtc = $null,
+        [string]$WaitTag = 'ui_dump',
         [scriptblock]$InjectedAdbRunner = $null
     )
-    $dumpRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'uiautomator', 'dump', $script:AndroidUiDumpDevicePath) -TimeoutMs $TimeoutMs -ActionTag 'uiautomator-dump' -InjectedAdbRunner $InjectedAdbRunner
+    $dumpTimeout = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs $TimeoutMs -TimeoutTag "$WaitTag`:dump"
+    $dumpRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'uiautomator', 'dump', $script:AndroidUiDumpDevicePath) -TimeoutMs $dumpTimeout -ActionTag 'uiautomator-dump' -InjectedAdbRunner $InjectedAdbRunner
     if ($dumpRes.ExitCode -ne 0 -or $dumpRes.StdOut -match '(?i)\bERROR:') {
         Fail-AndroidUi 'UI_DUMP_FAILED' 'adb uiautomator dump failed'
     }
 
-    $catRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('exec-out', 'cat', $script:AndroidUiDumpDevicePath) -TimeoutMs $TimeoutMs -ActionTag 'uiautomator-read' -InjectedAdbRunner $InjectedAdbRunner
+    $catTimeout = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs $TimeoutMs -TimeoutTag "$WaitTag`:read"
+    $catRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('exec-out', 'cat', $script:AndroidUiDumpDevicePath) -TimeoutMs $catTimeout -ActionTag 'uiautomator-read' -InjectedAdbRunner $InjectedAdbRunner
     if ($catRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($catRes.StdOut)) {
         Fail-AndroidUi 'UI_DUMP_FAILED' 'Reading dumped UI hierarchy XML failed'
+    }
+
+    if ($null -ne $DeadlineUtc -and ([datetime]::UtcNow -gt [datetime]$DeadlineUtc)) {
+        Fail-AndroidUi 'UI_WAIT_TIMEOUT' "UI dump finished past shared deadline for '$WaitTag'"
     }
 
     return (Parse-AndroidUiXml -XmlText $catRes.StdOut)
@@ -568,11 +712,9 @@ function Wait-AndroidUiCondition {
     if ($TimeoutMs -lt 100) { $TimeoutMs = 100 }
     if ($PollIntervalMs -lt 50) { $PollIntervalMs = 50 }
 
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $deadlineUtc = [datetime]::UtcNow.AddMilliseconds($TimeoutMs)
     while ($true) {
-        $remaining = [int]($TimeoutMs - $sw.ElapsedMilliseconds)
-        $dumpTimeout = [Math]::Min(15000, [Math]::Max(1500, $remaining + 500))
-        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $dumpTimeout -InjectedAdbRunner $InjectedAdbRunner
+        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $deadlineUtc -WaitTag $WaitTag -InjectedAdbRunner $InjectedAdbRunner
 
         if ($null -ne $ForbiddenCondition) {
             $isForbidden = & $ForbiddenCondition $tree
@@ -583,13 +725,16 @@ function Wait-AndroidUiCondition {
 
         $matched = & $Condition $tree
         if ($matched) {
+            if ([datetime]::UtcNow -gt $deadlineUtc) {
+                Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Condition matched past shared deadline waiting for '$WaitTag'"
+            }
             return [pscustomobject]@{
                 Tree   = $tree
                 Result = $matched
             }
         }
 
-        $remainingAfter = [int]($TimeoutMs - $sw.ElapsedMilliseconds)
+        $remainingAfter = [int][Math]::Floor(($deadlineUtc - [datetime]::UtcNow).TotalMilliseconds)
         if ($remainingAfter -le 0) {
             Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Timed out after ${TimeoutMs}ms waiting for '$WaitTag'"
         }
@@ -616,12 +761,15 @@ function Find-AndroidUiNodeWithScroll {
         [ValidateSet('Down', 'Up')]
         [string]$Direction = 'Down',
         [int]$MaxSwipes = 5,
+        [int]$TimeoutMs = 15000,
+        [Nullable[datetime]]$DeadlineUtc = $null,
         [string]$TargetTag = 'scroll_target',
         [scriptblock]$InjectedAdbRunner = $null,
         [scriptblock]$SleepBlock = $null
     )
+    $sharedDeadline = if ($null -ne $DeadlineUtc) { [datetime]$DeadlineUtc } else { [datetime]::UtcNow.AddMilliseconds([Math]::Max(100, $TimeoutMs)) }
     for ($attempt = 0; $attempt -le $MaxSwipes; $attempt++) {
-        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs 15000 -InjectedAdbRunner $InjectedAdbRunner
+        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $sharedDeadline -WaitTag $TargetTag -InjectedAdbRunner $InjectedAdbRunner
         $findArgs = @{
             UiTree       = $tree
             SearchFields = $SearchFields
@@ -648,18 +796,21 @@ function Find-AndroidUiNodeWithScroll {
             }
         }
         if ($attempt -lt $MaxSwipes) {
+            $swipeBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 5000 -TimeoutTag "$TargetTag`:swipe"
             $cx = [int][Math]::Floor($tree.ScreenWidth / 2.0)
             $yHigh = [int][Math]::Floor($tree.ScreenHeight * 0.72)
             $yLow = [int][Math]::Floor($tree.ScreenHeight * 0.28)
             if ($Direction -ceq 'Down') {
-                Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yHigh -X2 $cx -Y2 $yLow -DurationMs 280 -InjectedAdbRunner $InjectedAdbRunner
+                Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yHigh -X2 $cx -Y2 $yLow -DurationMs 280 -TimeoutMs $swipeBudget -InjectedAdbRunner $InjectedAdbRunner
             } else {
-                Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yLow -X2 $cx -Y2 $yHigh -DurationMs 280 -InjectedAdbRunner $InjectedAdbRunner
+                Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yLow -X2 $cx -Y2 $yHigh -DurationMs 280 -TimeoutMs $swipeBudget -InjectedAdbRunner $InjectedAdbRunner
             }
+            $sleepBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 250 -TimeoutTag "$TargetTag`:wait"
+            $sleepMs = [Math]::Min(250, $sleepBudget)
             if ($null -ne $SleepBlock) {
-                & $SleepBlock 250
+                & $SleepBlock $sleepMs
             } else {
-                Start-Sleep -Milliseconds 250
+                Start-Sleep -Milliseconds $sleepMs
             }
         }
     }
