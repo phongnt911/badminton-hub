@@ -193,3 +193,11 @@ pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1
 - Harness ghi thêm `driver_error_code` theo allowlist khớp chính xác thông điệp cố định, hoặc `UNLISTED_DRIVER_ERROR`. Controls kiểm mã đã biết, chuỗi có canary bị loại và canary vắng trong receipt/log.
 - Driver chuyển route VietQR sang `fulfill()` với 404 cục bộ và header CORS cho origin app. `route_fulfilled_count` chỉ tăng sau khi promise thành công. Gate bộ đếm, UI fallback QR và sink audit canary vẫn được áp dụng.
 - `node --check` và ba probe Node với mock exit `0`. Controls PowerShell, hai DryRun harness và smoke DryRun chờ điều phối viên. Hiệu quả trên console Firefox thật và kết quả Guest bước 2 trên bản sửa vẫn **NOT RUN**. [Bàn giao và lệnh kiểm lại](firefox_os_clipboard_handoff_20261201.md#codex-sửa-trực-tiếp-sau-runtime-r2)
+
+## Sửa trực tiếp sau runtime r8
+
+Điều phối viên chạy r8. Receipt ghi `cohost_copy` PASS, Guest bước 1 PASS, sink 0 canary và Guest bước 2 `VIETQR_CONTEXT_ROUTE_INACTIVE`. Probe Node với wrapper mới tái hiện đúng mã lỗi trên template cũ khi để driver chạy tới chỗ đọc trạng thái JS.
+
+Codex sửa trực tiếp, không độc lập. Bước 2 cài guard context 404 cục bộ trước thao tác đầu tiên trên trang, đo bộ đếm riêng và chốt sau khi chuyển sang `about:blank`. Validator yêu cầu boolean `true` cho `guard_reinstalled_in_step2` ở bước 2. `measurement_contract` ghi khoảng chưa xác minh từ lúc `run-code` bước 1 kết thúc đến lúc guard bước 2 được cài.
+
+`node --check` và ba probe Node exit `0`. Probe wrapper mới PASS và mutant bỏ cài guard bị chặn trước thao tác đầu tiên trên trang. Controls PowerShell, DryRun và Firefox headed thật trên bản sửa còn **NOT RUN**. Firefox clipboard, V2, V2b, BH-07 và V8 vẫn chưa nghiệm thu. [Bàn giao và lệnh chạy lại](firefox_os_clipboard_handoff_20261201.md#codex-sửa-trực-tiếp-sau-runtime-r8)

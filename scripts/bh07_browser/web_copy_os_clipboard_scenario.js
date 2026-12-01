@@ -56,11 +56,14 @@ async page => {
     }
   }
 
-  // Guard loopback origin and initial page URL before attaching listeners or navigating
+  // Check the configured loopback origin before interacting with the browser.
   const expectedBase = new URL(BASE_URL);
   if (expectedBase.origin !== 'http://127.0.0.1:8088') {
     throw new Error('INVALID_DRIVER_BASE_ORIGIN');
   }
+  // Each run-code call may receive a fresh Playwright wrapper for the same browser document.
+  const guestStep2Guard = STEP === 'guest_copy_reference'
+    ? await installGuestContextVietqrGuard() : null;
   const initialUrl = page.url();
   if (STEP === 'guest_copy_reference') {
     if (initialUrl !== SESSION_URL) {
@@ -131,9 +134,6 @@ async page => {
   page.on('console', onConsole);
   page.on('pageerror', onPageError);
 
-  const VIETQR_GUARD_SYM = Symbol.for('bh07.vietqrGuard');
-  const ctx = (typeof page.context === 'function') ? page.context() : null;
-
   function isVietqrRequest(req) {
     try {
       const urlStr = req && typeof req.url === 'function' ? req.url() : '';
@@ -143,31 +143,13 @@ async page => {
     }
   }
 
-  async function ensureGuestContextVietqrGuard(mustAlreadyExist) {
+  async function installGuestContextVietqrGuard() {
+    const ctx = (typeof page.context === 'function') ? page.context() : null;
     if (!ctx || typeof ctx.route !== 'function' || typeof ctx.on !== 'function') {
       throw new Error('VIETQR_CONTEXT_ROUTE_UNAVAILABLE');
     }
-    const existing = ctx[VIETQR_GUARD_SYM];
-    if (mustAlreadyExist) {
-      if (
-        !existing ||
-        existing.installed !== true ||
-        existing.scope !== 'context' ||
-        existing.keptActive !== true ||
-        !(existing.pendingReqs instanceof Set) ||
-        typeof existing.fulfillFailedCount !== 'number'
-      ) {
-        throw new Error('VIETQR_CONTEXT_ROUTE_INACTIVE');
-      }
-      return existing;
-    }
-    if (existing && existing.installed === true) {
-      return existing;
-    }
     const guard = {
-      installed: true,
       scope: 'context',
-      pattern: VIETQR_ROUTE_PATTERN,
       routeFulfilledCount: 0,
       fulfillFailedCount: 0,
       seenCount: 0,
@@ -217,7 +199,6 @@ async page => {
         }
       }
     });
-    ctx[VIETQR_GUARD_SYM] = guard;
     return guard;
   }
 
@@ -475,8 +456,8 @@ async page => {
     }
 
     if (STEP === 'guest_copy_account') {
-      // Install context-level persistent VietQR block BEFORE any navigation; kept active until browser close
-      const guestGuard = await ensureGuestContextVietqrGuard(false);
+      // Install the context-level VietQR block before any navigation.
+      const guestGuard = await installGuestContextVietqrGuard();
 
       await bootstrapFreshGuestAndLogin(GUEST_EMAIL, GUEST_EMAIL);
 
@@ -578,12 +559,7 @@ async page => {
       };
     }
 
-    // Keep the fee document through the second copy and verify the context route is still active.
-    const guestStep2Guard = await ensureGuestContextVietqrGuard(true);
-    if (guestStep2Guard.escapedCount > 0) {
-      throw new Error('VIETQR_ESCAPED_BEFORE_GUEST_REFERENCE');
-    }
-
+    // Keep the fee document through the second copy under this invocation's guard.
     await assertGuestStep2Continuity();
     await enableAccessibility();
     await assertGuestStep2Continuity();
@@ -621,7 +597,7 @@ async page => {
     );
 
     const docOriginFinal = await assertGuestStep2Continuity();
-    // Retire the fee document before collecting the final counters. The route stays active through CLI close.
+    // Retire the fee document before collecting the final counters for this invocation.
     await page.goto('about:blank', { waitUntil: 'load', timeout: 10000 });
     if (page.url() !== 'about:blank') throw new Error('GUEST_FEE_DOCUMENT_NOT_RETIRED');
     const step2VietqrBlock = await finalizeGuestVietqrBlock(guestStep2Guard, false);
@@ -634,7 +610,7 @@ async page => {
       session_id: SESSION_ID,
       payment_not_submitted: true,
       fulfilled_count: step2VietqrBlock.route_fulfilled_count,
-      vietqr_block: step2VietqrBlock,
+      vietqr_block: { ...step2VietqrBlock, guard_reinstalled_in_step2: true },
       recorded_console_summary: consoleSummary,
     };
   } catch (err) {
@@ -646,7 +622,7 @@ async page => {
     }
     throw err;
   } finally {
-    // Persistent VietQR context route is intentionally retained until browser/session closes
+    // Leave the VietQR route registered on this wrapper when the driver returns.
     try {
       page.off('console', onConsole);
       page.off('pageerror', onPageError);

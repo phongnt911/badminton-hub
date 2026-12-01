@@ -211,3 +211,22 @@ pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryR
 pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode guest_qr
 pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1 -DryRun
 ```
+
+## Codex sửa trực tiếp sau runtime r8
+
+Điều phối viên chạy r8 trên `aa638b5`. Receipt gốc ghi `cohost_copy` PASS. Guest bước 1 PASS với `exact_equal`, `verified_firefox_tree`, VietQR fulfilled 1 / seen 1 / escaped 0 và sink audit có 0 canary. Guest bước 2 dừng ở `VIETQR_CONTEXT_ROUTE_INACTIVE` vì wrapper context của lần `run-code` thứ hai thiếu thuộc tính JS của lần đầu. Codex đối chiếu các trường trạng thái trên receipt r8 ở chế độ chỉ đọc.
+
+- Bước 1 vẫn cài route 404 cục bộ ở cấp context trước khi điều hướng và yêu cầu ít nhất một lần fulfill. Ngay khi vào bước 2, driver cài route và listener mới trước khi đọc URL, đọc `timeOrigin` hoặc thao tác UI. Bước 2 dùng bộ đếm riêng, có thể bằng 0, và chốt sau khi tài liệu phí chuyển sang `about:blank`. Receipt bước 2 yêu cầu `steps.step2.vietqr_block.guard_reinstalled_in_step2` là boolean `true`.
+- `measurement_contract.vietqr_inter_step_coverage` ghi rằng phạm vi route từ khi `run-code` bước 1 kết thúc đến khi guard bước 2 được cài chưa được xác minh. `route_kept_active_after_step` ghi việc driver để nguyên đăng ký route khi trả về. API `BrowserContext` không có phương thức tra handler đã đăng ký và `playwright-cli route-list` của bản cài chỉ đọc danh sách route do lệnh CLI quản lý. [Playwright BrowserContext](https://playwright.dev/docs/api/class-browsercontext#browser-context-route) · [Playwright CLI](https://github.com/microsoft/playwright-cli#network)
+- `node --check` và ba probe Node với mock exit `0`. Probe wrapper mới tái hiện lỗi r8 trên template cũ. Trên template sửa, bước 2 hoàn tất copy, ghi bộ đếm riêng và chặn mutant bỏ cài guard trước thao tác đầu tiên trên trang. Controls PowerShell, DryRun và runtime Firefox headed trên bản sửa còn **NOT RUN**. Đây là lượt Codex sửa trực tiếp, không độc lập.
+
+Điều phối viên chạy controls và DryRun từ gốc repo. Khi chạy live, dùng tiền đề r8 với fixture local, file expected riêng tư, build đã đối chiếu và cửa sổ Firefox foreground/không che. Dùng nhãn và thư mục log mới cho r9, rồi đối chiếu fingerprint trước/sau theo quy trình r8.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode guest_qr
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -Mode cohost_copy -Label osclip-r9-cohost-copy -DriverTimeoutSeconds 300 -MaxSamples 600
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -Mode guest_qr -Label osclip-r9-guest-qr -DriverTimeoutSeconds 300 -MaxSamples 600
+```
+
+Đối chiếu hai bước Guest cùng session và cùng tài liệu tới lần copy thứ hai, clipboard so khớp chính xác và owner thuộc cây Firefox. Kiểm cờ cài guard bước 2, `seen = fulfilled` ở từng bước, zero escaped/pending/fulfill-failed, sink 0 canary và cleanup. Firefox clipboard, V2, V2b, BH-07 và V8 vẫn chưa nghiệm thu.

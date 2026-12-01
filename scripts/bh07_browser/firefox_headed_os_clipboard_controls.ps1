@@ -621,6 +621,7 @@ try {
         Assert-Equal $pGqMiss['step1_name'] 'guest_copy_account' "DryRun guest_qr step1"
         Assert-Equal $pGqMiss['step2_name'] 'guest_copy_reference' "DryRun guest_qr step2"
         Assert-Equal $pGqMiss['step1_run_code_argv'][3] $pGqMiss['step2_run_code_argv'][3] "DryRun guest_qr uses exact same -s=session"
+        Assert-Equal $pGqMiss['measurement_contract']['vietqr_inter_step_coverage'] 'route_coverage_unverified_between_step1_run_code_end_and_step2_guard_installation' 'DryRun declares the inter-step coverage limit'
 
         $wsDryWithRecv = New-MockOsClipWorkspace -Name 'ws-dry-withrecv'
         $dryGuestPresent = Invoke-PwshScript -ScriptPath $wsDryWithRecv.HarnessPath -Arguments @('-DryRun', '-Mode', 'guest_qr', '-Label', 'dry-gqp') -WorkingDirectory $wsDryWithRecv.Root
@@ -880,7 +881,7 @@ try {
         $stGq = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $runSessions = [System.Collections.Generic.List[string]]::new()
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'clean-g1.ps1'
         $s2Drv = Join-Path $scratchDir 'clean-g2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -918,6 +919,9 @@ try {
         Assert-Equal $resGq.Receipt['steps']['step1']['clipboard']['sequence_delta_is_one'] $false "delta!=1 flagged without failing"
         Assert-Equal $resGq.Receipt['steps']['step2']['clipboard']['sequence_delta'] 1UL "step2 delta=1"
         Assert-Equal $resGq.Receipt['steps']['step2']['clipboard']['sequence_delta_is_one'] $true "step2 delta_is_one=true"
+        Assert-Equal $resGq.Receipt['steps']['step2']['vietqr_block']['guard_reinstalled_in_step2'] $true 'step2 receipt records the new guard'
+        Assert-Equal $resGq.Receipt['steps']['step2']['vietqr_block']['route_fulfilled_count'] 0 'step2 receipt omits step1 counts'
+        Assert-True (-not $resGq.Receipt['steps']['step1']['vietqr_block'].Contains('guard_reinstalled_in_step2')) 'step1 receipt has no step2 marker'
         Assert-Equal $resGq.Receipt['clipboard_cleared_verified'] $true "guest_qr clipboard cleared verified"
         Assert-Equal $clipGq.State.Text $null "guest_qr clipboard empty after finally"
     }
@@ -929,7 +933,7 @@ try {
         $docOrigin = 1764527890123.5
 
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $chJson = (@{ ok = $true; step = 'cohost_copy'; document_time_origin = $docOrigin; copy_clicked = $true } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'nw-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'nw-s2.ps1'
@@ -1139,7 +1143,7 @@ try {
         $doc2 = 1764527999999.5
 
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $doc1; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2DiffJson = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc2; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2DiffJson = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc2; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s2DocErrJson = (@{ ok = $false; status = 'FAIL'; error_code = 'DOCUMENT_CHANGED'; step = 'guest_copy_reference' } | ConvertTo-Json -Compress)
 
         $s1Drv = Join-Path $scratchDir 'doc-s1.ps1'
@@ -1235,20 +1239,7 @@ function makeMockPage({ url, timeOrigin, onClick, copyButtonHidden = false }) {
 
   const ctx = {
     async route() {},
-    async unroute() {},
     on() {},
-    off() {},
-    [Symbol.for('bh07.vietqrGuard')]: {
-      installed: true,
-      scope: 'context',
-      pattern: 'https://img.vietqr.io/**',
-      routeFulfilledCount: 1,
-      seenCount: 1,
-      escapedCount: 0,
-      fulfillFailedCount: 0,
-      pendingReqs: new Set(),
-      keptActive: true,
-    },
   };
   const page = {
     url() { return url; },
@@ -1289,6 +1280,8 @@ assert.equal(rOk.ok, true);
 assert.equal(rOk.step, 'guest_copy_reference');
 assert.equal(rOk.copy_clicked, true);
 assert.equal(rOk.document_time_origin, 1764527890123.5);
+assert.equal(rOk.vietqr_block.guard_reinstalled_in_step2, true);
+assert.equal(rOk.vietqr_block.route_fulfilled_count, 0, 'step 2 may finish without a new VietQR request');
 assert.equal(pOk.stats().gotoCount, 1);
 assert.equal(pOk.stats().copyClicks, 1);
 assert.equal(pOk.stats().submitClicks, 0);
@@ -1547,7 +1540,7 @@ console.log('NODE_STEP2_PROBE_OK');
         $clipCan = New-MockClipboardAdapter
         $stCan = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'can-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'can-s2.ps1'
         # Echo full EXPECTED_RECEIVER canary inside pipe output (must NEVER reach disk/receipt/stdout)
@@ -1816,7 +1809,7 @@ Write-Output 'OC1_WIN32_SEAM_PASS'
         $expectedCache = Get-ExpectedPlaywrightCacheRoot
         $docOrigin = 1764527890123.5
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'oc2-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'oc2-s2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -2163,7 +2156,7 @@ Write-Output 'OC3_SINGLE_OPEN_CLEAR_PASS'
         $docOrigin = 1764527890123.5
         $canaries = [ordered]@{ bank_code = 'CAN_BANK_44'; account_number = 'CAN_ACCT_44'; account_name = 'CAN_NAME_44'; reference = 'CAN_REF_44' }
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'oc4-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'oc4-s2.ps1'
         $failDrv = Join-Path $scratchDir 'oc4-fail.ps1'
@@ -2224,7 +2217,7 @@ Write-Output 'OC3_SINGLE_OPEN_CLEAR_PASS'
         $docOrigin = 1764527890123.5
         $canaries = [ordered]@{ bank_code = 'OC5_BANK'; account_number = 'OC5_ACCT_9988'; account_name = 'OC5_NAME'; reference = 'OC5_REF_77' }
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'oc5-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'oc5-s2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -2293,7 +2286,7 @@ Write-Output 'OC3_SINGLE_OPEN_CLEAR_PASS'
         $docOrigin = 1764527890123.5
         $canaries = [ordered]@{ bank_code = 'OC11_BK'; account_number = 'OC11_ACCT'; account_name = 'OC11_NM'; reference = 'OC11_REF' }
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'oc11-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'oc11-s2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -2365,7 +2358,7 @@ Write-Output 'OC3_SINGLE_OPEN_CLEAR_PASS'
         $docOrigin = 1764527890123.5
         $canaries = [ordered]@{ bank_code = 'OC6_BK'; account_number = '0998877665'; account_name = 'OC6_NM'; reference = 'OC6_REF_22' }
         $s1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $s2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $s1Drv = Join-Path $scratchDir 'oc6-s1.ps1'
         $s2Drv = Join-Path $scratchDir 'oc6-s2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$s1Json'`r`n" | Set-Content -LiteralPath $s1Drv -Encoding UTF8
@@ -2554,7 +2547,7 @@ Write-Output 'OC7_WIN32_SEAM_PASS'
         Assert-Equal $rMidT['oracle_error'] 'COHOST_TITLE_MISSING' "OC8 un-anchored title phrase returns COHOST_TITLE_MISSING"
     }
 
-    Invoke-Control 'osclip_oc10_vietqr_route_continuous_across_guest_session' {
+    Invoke-Control 'osclip_oc10_vietqr_guard_reinstalled_on_fresh_guest_context_wrapper' {
         Import-OsClipboardAllFunctions
         $tplBytes = [System.IO.File]::ReadAllBytes($templateJsPath)
         $recv = [ordered]@{ bank_code = 'VCB'; account_number = '0123456789'; account_name = 'NGUYEN VAN TEST'; reference = 'BH07 TEST REF 99' }
@@ -2573,35 +2566,32 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
 const fn1 = eval(`(${fs.readFileSync(process.argv[2], 'utf8')})`);
-const fn2 = eval(`(${fs.readFileSync(process.argv[3], 'utf8')})`);
+const step2Source = fs.readFileSync(process.argv[3], 'utf8');
+const fn2 = eval(`(${step2Source})`);
 
 const sessionUrl = 'http://127.0.0.1:8088/#/sessions/10000000-0000-4000-8000-000000000099';
 let currentUrl = 'about:blank';
 let accountBtnClicked = false;
 let refBtnClicked = false;
-let ctxRoutes = [];
 let ctxUnrouteCalls = 0;
 let pageUnrouteCalls = 0;
-const ctxListeners = { request: [], requestfinished: [], requestfailed: [] };
 
-const ctx = {
-  async route(pattern, handler) {
-    ctxRoutes.push({ pattern, handler });
-  },
-  async unroute(pattern, handler) {
-    ctxUnrouteCalls++;
-    ctxRoutes = ctxRoutes.filter(r => r.handler !== handler);
-  },
-  on(ev, fn) { (ctxListeners[ev] || (ctxListeners[ev] = [])).push(fn); },
-  off(ev, fn) { ctxListeners[ev] = (ctxListeners[ev] || []).filter(f => f !== fn); },
-};
+function newContext() {
+  return {
+    routes: [],
+    listeners: { request: [], requestfinished: [], requestfailed: [] },
+    async route(pattern, handler) { this.routes.push({ pattern, handler }); },
+    async unroute() { ctxUnrouteCalls++; },
+    on(ev, fn) { this.listeners[ev].push(fn); },
+  };
+}
 
-async function fireVietqrRequest(phaseTag) {
+async function fireVietqrRequest(ctx, phaseTag) {
   const url = `https://img.vietqr.io/image/VCB-0123456789-compact2.png?amount=100000&addInfo=BH07_${phaseTag}&accountName=TEST`;
   const req = { url: () => url };
-  for (const h of ctxListeners.request) h(req);
+  for (const h of ctx.listeners.request) h(req);
   let fulfilled = false;
-  for (const r of ctxRoutes) {
+  for (const r of ctx.routes) {
     if (r.pattern === 'https://img.vietqr.io/**') {
       await r.handler({
         request: () => req,
@@ -2618,7 +2608,7 @@ async function fireVietqrRequest(phaseTag) {
     }
   }
   assert.equal(fulfilled, true, 'VietQR must receive a local response');
-  for (const h of ctxListeners.requestfinished) h(req);
+  for (const h of ctx.listeners.requestfinished) h(req);
 }
 
 const mkLoc = (kind, name) => ({
@@ -2666,35 +2656,45 @@ const mkLoc = (kind, name) => ({
   },
 });
 
-const page = {
-  url() { return currentUrl; },
-  context() { return ctx; },
-  async goto(u) {
-    if (u === sessionUrl) {
-      await fireVietqrRequest('step1_load');
-    } else if (u === 'about:blank') {
-      assert.equal(refBtnClicked, true, 'retire the fee document after copying');
-      await fireVietqrRequest('document_unload');
+function makePage(ctx, requireInstalledGuard = false) {
+  const assertGuardBeforePage = () => {
+    if (requireInstalledGuard) {
+      assert.equal(ctx.routes.length, 1, 'install the VietQR guard before touching the page');
+      assert.ok(Object.values(ctx.listeners).every(handlers => handlers.length === 1), 'attach the VietQR listeners before touching the page');
     }
-    currentUrl = u;
-  },
-  async route() { throw new Error('Must register persistent route on context, not page!'); },
-  async unroute() { pageUnrouteCalls++; },
-  on() {},
-  off() {},
-  async waitForTimeout() {},
-  async evaluate(cb) {
-    globalThis.window = { location: { origin: 'http://127.0.0.1:8088' } };
-    globalThis.performance = { timeOrigin: 1764527890123.5 };
-    globalThis.requestAnimationFrame = f => setTimeout(f, 0);
-    return cb();
-  },
-  locator(sel) { return mkLoc(sel === 'body' ? 'body' : 'placeholder', ''); },
-  getByRole(role, opts) { return mkLoc(role, opts && opts.name); },
-  getByText(t) { return mkLoc('text', t); },
-};
+  };
+  return {
+    url() { assertGuardBeforePage(); return currentUrl; },
+    context() { return ctx; },
+    async goto(u) {
+      assertGuardBeforePage();
+      if (u === sessionUrl) {
+        await fireVietqrRequest(ctx, 'step1_load');
+      } else if (u === 'about:blank') {
+        assert.equal(refBtnClicked, true, 'retire the fee document after copying');
+        await fireVietqrRequest(ctx, 'document_unload');
+      }
+      currentUrl = u;
+    },
+    async route() { throw new Error('Must register the VietQR route on the context'); },
+    async unroute() { pageUnrouteCalls++; },
+    on() { assertGuardBeforePage(); },
+    off() {},
+    async waitForTimeout() {},
+    async evaluate(cb) {
+      assertGuardBeforePage();
+      globalThis.window = { location: { origin: 'http://127.0.0.1:8088' } };
+      globalThis.performance = { timeOrigin: 1764527890123.5 };
+      globalThis.requestAnimationFrame = f => setTimeout(f, 0);
+      return cb();
+    },
+    locator(sel) { return mkLoc(sel === 'body' ? 'body' : 'placeholder', ''); },
+    getByRole(role, opts) { return mkLoc(role, opts && opts.name); },
+    getByText(t) { return mkLoc('text', t); },
+  };
+}
 
-const r1 = await fn1(page);
+const r1 = await fn1(makePage(newContext()));
 assert.equal(r1.ok, true);
 assert.equal(ctxUnrouteCalls, 0);
 assert.equal(pageUnrouteCalls, 0);
@@ -2704,33 +2704,52 @@ assert.equal(r1.vietqr_block.route_kept_active_after_step, true);
 assert.equal(r1.vietqr_block.route_fulfilled_count, 1);
 assert.equal(r1.vietqr_block.vietqr_escaped_count, 0);
 
-// Simulate rogue VietQR request between step 1 and step 2!
-await fireVietqrRequest('inter_step');
-
-const r2 = await fn2(page);
+const step2Context = newContext();
+const r2 = await fn2(makePage(step2Context, true));
 assert.equal(r2.ok, true);
 assert.equal(ctxUnrouteCalls, 0);
 assert.equal(pageUnrouteCalls, 0);
 assert.equal(r2.vietqr_block.route_scope, 'context');
 assert.equal(r2.vietqr_block.route_kept_active_after_step, true);
 assert.equal(currentUrl, 'about:blank');
-assert.equal(r2.vietqr_block.route_fulfilled_count, 3, 'include requests during document teardown');
+assert.equal(r2.vietqr_block.guard_reinstalled_in_step2, true);
+assert.equal(r2.vietqr_block.route_fulfilled_count, 1, 'count only step 2, including document teardown');
+assert.equal(r2.vietqr_block.vietqr_seen_count, 1);
 assert.equal(r2.vietqr_block.vietqr_escaped_count, 0);
 
-// Simulate rogue VietQR request after step 2 and before close!
-await fireVietqrRequest('pre_close');
-console.log('OC10_CONTINUOUS_ROUTE_OK');
+await fireVietqrRequest(step2Context, 'pre_close_same_wrapper');
+
+currentUrl = sessionUrl;
+refBtnClicked = false;
+const installCall = '? await installGuestContextVietqrGuard() : null';
+assert.equal(step2Source.split(installCall).length, 2, 'one step 2 guard installation to remove');
+const noInstall = eval(`(${step2Source.replace(installCall, '? null : null')})`);
+await assert.rejects(noInstall(makePage(newContext(), true)), /install the VietQR guard before touching the page/);
+assert.equal(refBtnClicked, false);
+console.log('OC10_FRESH_WRAPPER_AND_MUTANT_OK');
 '@
         [System.IO.File]::WriteAllText($oc10ProbePath, $oc10Code, [System.Text.UTF8Encoding]::new($false))
         $nodeCmd = Get-Command 'node' -ErrorAction Stop
         $oc10Res = Invoke-BoundedProcess -ExePath $nodeCmd.Source -ArgList @($oc10ProbePath, $s1File, $s2File) -WorkDir $scratchDir -TimeoutMs 10000
-        Assert-Equal $oc10Res.ExitCode 0 "OC10 continuous VietQR block probe failed: $($oc10Res.Output)"
-        Assert-True ($oc10Res.Output.Contains('OC10_CONTINUOUS_ROUTE_OK')) "OC10 continuous marker present"
+        Assert-Equal $oc10Res.ExitCode 0 "OC10 fresh-wrapper VietQR probe failed: $($oc10Res.Output)"
+        Assert-True ($oc10Res.Output.Contains('OC10_FRESH_WRAPPER_AND_MUTANT_OK')) "OC10 fresh-wrapper and mutant marker present"
 
-        # Harness payload validator must reject escaped VietQR requests or inactive route continuity
+        # Harness payload validator must reject escaped VietQR requests.
         $badPay1 = Test-OsClipboardDriverPayload -ParsedObject @{ ok = $true; step = 'guest_copy_account'; document_time_origin = $doc1; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 2; vietqr_escaped_count = 1; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } -ExpectedStep 'guest_copy_account'
         Assert-Equal $badPay1['valid'] $false "OC10 harness rejects escaped VietQR request"
         Assert-Equal $badPay1['error'] 'VIETQR_REQUEST_ESCAPED' "OC10 harness returns VIETQR_REQUEST_ESCAPED"
+
+        $vq2 = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 }
+        $pay2 = @{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc1; copy_clicked = $true; vietqr_block = $vq2 }
+        foreach ($marker in @($null, $false, 'true', 'CANARY_REINSTALL_R8', $true)) {
+            if ($null -eq $marker) { $vq2.Remove('guard_reinstalled_in_step2') } else { $vq2['guard_reinstalled_in_step2'] = $marker }
+            $checked = Test-OsClipboardDriverPayload -ParsedObject $pay2 -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $doc1
+            Assert-Equal $checked['valid'] ($marker -is [bool] -and $marker) 'OC10 step 2 requires boolean true for reinstallation'
+            Assert-Equal ($checked.vietqr_block.Contains('guard_reinstalled_in_step2')) ($marker -is [bool]) 'OC10 receipt preserves only boolean markers'
+            if ($marker -is [bool]) {
+                Assert-Equal $checked.vietqr_block['guard_reinstalled_in_step2'] $marker 'OC10 receipt preserves marker value'
+            }
+        }
     }
 
     Invoke-Control 'osclip_oc12_private_dir_overlap_and_unowned_cleanup_blocked' {
@@ -2844,9 +2863,10 @@ Write-Output 'OC13_METHOD_INVOCATION_PASS'
 
         $fulfillFailPay = Test-OsClipboardDriverPayload -ParsedObject @{
             ok = $true; step = 'guest_copy_reference'; document_time_origin = $doc14; copy_clicked = $true
-            vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 1 }
+            vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 1 }
         } -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $doc14
         Assert-Equal $fulfillFailPay['valid'] $false "OC14 validator rejects fulfill_failed=1"
+        Assert-Equal $fulfillFailPay['error'] 'VIETQR_ROUTE_INCOMPLETE' "OC14 rejects for fulfill failure"
 
         # Case B: Node probe checks local delivery, event ordering, and the UI fallback gate.
         $tplBytes14 = [System.IO.File]::ReadAllBytes($templateJsPath)
@@ -2864,6 +2884,7 @@ async function runMode(outcome) {
   let currentUrl = 'about:blank';
   let accountBtnClicked = false;
   let routeHandler = null;
+  let routePromise = null;
   let releaseFulfill = null;
   const listeners = { request: [], requestfinished: [], requestfailed: [] };
   const ctx = {
@@ -2908,7 +2929,7 @@ async function runMode(outcome) {
           for (const h of listeners.requestfinished) h(req);
           return;
         }
-        const routeP = routeHandler({
+        routePromise = routeHandler({
           request: () => req,
           async fulfill() {
             await new Promise(res => { releaseFulfill = res; });
@@ -2916,20 +2937,24 @@ async function runMode(outcome) {
           },
         });
         assert.equal(typeof releaseFulfill, 'function', 'local fulfillment must have started');
-        const g = ctx[Symbol.for('bh07.vietqrGuard')];
         if (outcome !== 'reject') {
           const event = outcome === 'failed' ? 'requestfailed' : 'requestfinished';
           for (const h of listeners[event]) h(req);
         }
-        assert.equal(g.routeFulfilledCount, 0, 'count only successful fulfillment');
-        assert.equal(g.pendingReqs.size, 1, 'keep pending until fulfillment settles');
-        assert.equal(g.escapedCount, outcome === 'failed' ? 1 : 0);
-        releaseFulfill();
-        await routeP;
+        if (outcome === 'no-fallback') {
+          releaseFulfill();
+          await routePromise;
+        }
       }
     },
     on() {}, off() {},
-    async waitForTimeout() {},
+    async waitForTimeout(ms) {
+      if (ms === 25) {
+        // Complete the response only when finalization waits for the pending request.
+        releaseFulfill();
+        await routePromise;
+      }
+    },
     async evaluate(cb) { globalThis.window = { location: { origin: 'http://127.0.0.1:8088' } }; globalThis.performance = { timeOrigin: 1764527890123.5 }; globalThis.requestAnimationFrame = f => setTimeout(f, 0); return cb(); },
     locator(s) { return mkLoc(s === 'body' ? 'body' : 'placeholder', ''); },
     getByRole(r, o) { return mkLoc(r, o && o.name); },
@@ -3099,7 +3124,7 @@ console.log('OC14_FULFILL_AWAIT_AND_FALLBACK_OK');
         Assert-Equal ([regex]::Matches($payAst.Extent.Text, $docPat)).Count 1 "exact single document_time_origin check"
         $mutDocText = ($payAst.Extent.Text -replace 'function\s+Test-OsClipboardDriverPayload', 'function Test-OsClipboardDriverPayloadMut') -replace $docPat, 'if ($false)'
         . ([scriptblock]::Create($mutDocText))
-        Assert-Equal (Test-OsClipboardDriverPayloadMut -ParsedObject @{ ok = $true; step = 'guest_copy_reference'; copy_clicked = $true; document_time_origin = 9999999999999.0; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $docOrigin)['valid'] $true "Mutant 6 dropping timeOrigin check accepts changed document"
+        Assert-Equal (Test-OsClipboardDriverPayloadMut -ParsedObject @{ ok = $true; step = 'guest_copy_reference'; copy_clicked = $true; document_time_origin = 9999999999999.0; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } -ExpectedStep 'guest_copy_reference' -ExpectedDocTimeOrigin $docOrigin)['valid'] $true "Mutant 6 dropping timeOrigin check accepts changed document"
         Write-Output "  mutant M6 PASS: dropped document_time_origin check accepted mismatched origin"
 
         # Mutant 7: Drop clipReadErr check -> assert driver ran, poll throw injected, and exact wrong fallback CLIPBOARD_EMPTY reached
@@ -3249,7 +3274,7 @@ console.log('OC14_FULFILL_AWAIT_AND_FALLBACK_OK');
         $clipM13 = New-MockClipboardAdapter
         $stM13 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
         $m13S1Json = (@{ ok = $true; step = 'guest_copy_account'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
-        $m13S2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; route_fulfilled_count = 1; vietqr_seen_count = 1; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
+        $m13S2Json = (@{ ok = $true; step = 'guest_copy_reference'; document_time_origin = $docOrigin; copy_clicked = $true; vietqr_block = @{ route_scope = 'context'; route_kept_active_after_step = $true; guard_reinstalled_in_step2 = $true; route_fulfilled_count = 0; vietqr_seen_count = 0; vietqr_escaped_count = 0; vietqr_pending_count = 0; vietqr_fulfill_failed_count = 0 } } | ConvertTo-Json -Compress)
         $m13S1Drv = Join-Path $scratchDir 'mut13-s1.ps1'
         $m13S2Drv = Join-Path $scratchDir 'mut13-s2.ps1'
         "Start-Sleep -Milliseconds 350`r`nWrite-Output '### Result'`r`nWrite-Output '$m13S1Json'`r`n" | Set-Content -LiteralPath $m13S1Drv -Encoding UTF8

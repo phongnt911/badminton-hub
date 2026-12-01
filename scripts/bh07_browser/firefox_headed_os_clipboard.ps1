@@ -132,8 +132,7 @@ function Test-GuardedDriverOutcome {
             'INVALID_PAGE_URL_AFTER_NAVIGATION', 'LOGIN_FORM_VALUES_NOT_RETAINED',
             'LOGIN_INPUT_FRAME_TIMEOUT', 'LOGIN_INPUT_VALUE_NOT_RETAINED',
             'PAGE_LEFT_LOOPBACK_ORIGIN', 'UNEXPECTED_INITIAL_PAGE_ORIGIN',
-            'VIETQR_CONTEXT_ROUTE_INACTIVE', 'VIETQR_CONTEXT_ROUTE_UNAVAILABLE',
-            'VIETQR_ESCAPED_BEFORE_GUEST_REFERENCE', 'VIETQR_ROUTE_COUNTERS_INCOMPLETE',
+            'VIETQR_CONTEXT_ROUTE_UNAVAILABLE', 'VIETQR_ROUTE_COUNTERS_INCOMPLETE',
             'VIETQR_ROUTE_FAILED', 'VIETQR_ROUTE_NOT_TRIGGERED'
         )) { $message } else { 'UNLISTED_DRIVER_ERROR' }
     }
@@ -1189,7 +1188,7 @@ function New-SanitizedVietqrReceiptBlock {
             return $null
         }
     }
-    return [ordered]@{
+    $sanitized = [ordered]@{
         schema_valid                 = $SchemaValid
         route_scope                  = $scopeEnum
         route_kept_active_after_step = $keptBool
@@ -1199,6 +1198,10 @@ function New-SanitizedVietqrReceiptBlock {
         vietqr_pending_count         = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_pending_count')) { $RawVq['vietqr_pending_count'] } else { $null }))
         vietqr_fulfill_failed_count    = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_fulfill_failed_count')) { $RawVq['vietqr_fulfill_failed_count'] } else { $null }))
     }
+    if ($RawVq.Contains('guard_reinstalled_in_step2') -and ($RawVq['guard_reinstalled_in_step2'] -is [bool])) {
+        $sanitized['guard_reinstalled_in_step2'] = $RawVq['guard_reinstalled_in_step2']
+    }
+    return $sanitized
 }
 
 function Test-OsClipboardDriverPayload {
@@ -1239,6 +1242,9 @@ function Test-OsClipboardDriverPayload {
         }
         $vqRaw = $ParsedObject['vietqr_block']
         $sanFail = New-SanitizedVietqrReceiptBlock -RawVq $vqRaw -SchemaValid $false
+        if ($ExpectedStep -ceq 'guest_copy_reference' -and $sanFail['guard_reinstalled_in_step2'] -ne $true) {
+            return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
+        }
         if (($sanFail['route_scope'] -cne 'context') -or ($sanFail['route_kept_active_after_step'] -ne $true)) {
             return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_PERSISTENT'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
@@ -2394,7 +2400,9 @@ function Invoke-OsClipboardRun {
         sequence_number_api                   = 'user32.dll!GetClipboardSequenceNumber'
         sequence_delta_rule                   = 'must_be_>=1_and_sequence_nonzero'
         sequence_delta_not_one_interpretation = 'recorded_only_not_auto_concluded_when_attributed_to_firefox_tree'
-        vietqr_block_scope                    = 'context_persistent_until_browser_close'
+        vietqr_block_scope                    = 'context_route_installed_per_guest_run_code_with_separate_counters'
+        vietqr_inter_step_coverage            = 'route_coverage_unverified_between_step1_run_code_end_and_step2_guard_installation'
+        vietqr_route_kept_active_semantics    = 'driver_did_not_unroute_on_return_wrapper_lifetime_unverified'
         vietqr_final_snapshot                 = 'after_guest_fee_document_retires_to_about_blank'
         vietqr_post_close_telemetry           = 'not_observable_after_cli_close_declared_limit'
         cli_sink_audit_policy                 = 'inventory_and_canary_scan_only_never_delete'
