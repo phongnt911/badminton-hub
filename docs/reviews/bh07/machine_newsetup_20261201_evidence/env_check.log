@@ -1,0 +1,47 @@
+## captured 2026-12-01T11:28:54.5342928+07:00 (re-captured after the r1 run, not at r1 time)
+### flutter --version
+Flutter 3.47.6 • channel stable • https://github.com/flutter/flutter.git
+Framework • revision 5fc346839b (9 weeks ago) • 2026-09-30 15:02:49 -0700
+### docker server version
+29.10.1
+### python --version
+Python 3.12.7
+### node --version
+v24.21.0
+### pwsh version
+7.7.0
+### playwright-cli --version
+0.1.22
+### ms-playwright browsers
+.links b daemon ffmpeg-1011 firefox-1553 winldd-1007 cli-update-check.json
+### codex --version
+codex-cli 0.167.2
+### agy --version
+1.5.20
+### agy models (hydrogen-xhigh)
+Fetching available models...
+gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
+### legacy docker path copy
+exists=True sha256_12=41fe25a6707b path_docker_sha256_12=41fe25a6707b
+### supabase CLI stack state (stopped by orchestrator to free 54321)
+supabase_db_badminton-hub exited
+supabase_studio_badminton-hub exited
+supabase_pg_meta_badminton-hub exited
+supabase_edge_runtime_badminton-hub exited
+supabase_storage_badminton-hub exited
+supabase_rest_badminton-hub exited
+supabase_realtime_badminton-hub exited
+supabase_inbucket_badminton-hub exited
+supabase_auth_badminton-hub exited
+supabase_kong_badminton-hub exited
+supabase_vector_badminton-hub exited
+supabase_analytics_badminton-hub exited
+supabase_kong restart=unless-stopped ports={"8000/tcp":[{"HostIp":"","HostPort":"54321"}]}
+### bh07-android containers
+bh07-android-kong running 127.0.0.1:54321->8000/tcp
+bh07-android-rest running 3000/tcp
+bh07-android-auth running 
+bh07-android-db running 5432/tcp
+### Auth/REST via Kong with anon from flutter-local.json (status only)
+/auth/v1/health 200
+/rest/v1/ 200

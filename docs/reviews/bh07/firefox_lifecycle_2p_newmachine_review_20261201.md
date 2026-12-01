@@ -1,6 +1,6 @@
 # Review độc lập ghi nhận Firefox lifecycle hai pha trên máy mới — 01/12/2026
 
-**Chưa đạt trong phạm vi ghi nhận ở mục 6.** Receipt và các log đối chiếu được ghi **PASS, exit 0** cho một lượt Firefox headed mặc định ở chế độ `precondition`. Có 5 phát hiện P2 về phạm vi kết luận, bằng chứng kèm theo và điều kiện chạy lại.
+**Vòng 2 tại `1c3bfb8` — Chưa đạt trong phạm vi ghi nhận ở mục 6.** NM1–NM5 đã đóng về nội dung sau đối chiếu cục bộ. Còn NM6 (P2) vì bốn log được dẫn chưa có trong commit. Receipt xác nhận **PASS, exit 0** cho một lượt Firefox headed mặc định ở chế độ `precondition`.
 
 ## Phạm vi và SHA
 
@@ -47,3 +47,42 @@ Review mục 6 trên nhánh `feat/bh07-completion-local`, HEAD `9a72475`, cùng 
 - Lượt r1 chưa đo actor trực tiếp của audit, dữ liệu hàng Auth hoặc sự kiện gắn với delta sequence, replay sau khi RPC đã ghi thành công, hay mất mạng cấp hệ điều hành. Driver mô phỏng offline bằng Playwright. `pref_off`, clipboard Firefox, Safari/native/mobile và staging/production nằm ngoài lượt này. [Driver offline](../../../scripts/bh07_browser/web_lifecycle_scenario.js#L571) · [Giới hạn tham chiếu](firefox_lifecycle_2p_runtime_20261201.md#L31)
 
 **Chưa đạt cho mục 6 tại `9a72475` — 0 P0, 0 P1, 5 P2.** Receipt giữ PASS cho một lượt local hai pha cùng phiên. QA trình duyệt độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa hoàn tất.
+
+## Vòng 2 (1c3bfb8)
+
+Codex đối chiếu độc lập mục 6 và bằng chứng lưu trên máy mới, với base vòng 1 `9a72475`. Lượt r1 do điều phối viên chạy. [Mục 6](machine_handoff_20261201.md#L66)
+
+### Lệnh đã chạy
+
+| Lệnh hoặc phép kiểm tự chạy | Kết quả |
+|---|---|
+| `git status --short --branch`, `git rev-parse HEAD 1c3bfb8 9a72475`, `git diff 9a72475 1c3bfb8`, `git diff --check 9a72475 1c3bfb8`, `git diff --name-status 7a03068 1c3bfb8` | HEAD đúng nhánh và SHA. Diff check exit 0. Từ source build tới commit review chỉ có thay đổi trong tài liệu và thư mục evidence của mục này. |
+| `git ls-tree -r 1c3bfb8 -- <thư mục evidence>`, `git check-ignore -v <bốn file .log>`, `rg --files --hidden --no-ignore` trong cây evidence và `.build/` | Hai file evidence trong tree. Bốn log có cục bộ và đều khớp quy tắc `*.log` của `.gitignore`. Không tìm thấy bản thứ hai của các log controls, môi trường, analyze hoặc test trong `.build/`. |
+| `git hash-object --no-filters <hai bản wrapper>` và `python -I -c` so `Path.read_bytes()` và SHA-256 | Wrapper ở tree, bản evidence cục bộ và bản `.build/lifecycle-2p-newmachine/run_2p_nm_r1.ps1` cùng blob Git và cùng byte. SHA-256 `d7dda3b12624165309ccd5078e357e2d3c3c604509af164f04fb779c541a3319`. |
+| `python -I -c` so JSON, SHA-256 và fingerprint đệ quy từ receipt `.build/bh07-firefox-headed-guarded-twophase/inv-28334fd3545d/` và artifact ở `.build/lifecycle-2p-newmachine/` và `.build/web-lifecycle-20261113/firefox-r1-*` | Receipt trùng JSON stdout của harness. Hai gate khớp JSON cô lập, số đếm và hash log. Hai driver và các log handoff khớp hash receipt. 33/33 mẫu đủ dữ liệu, foreground, không ghi nhận che/thu nhỏ/cloaked tại thời điểm lấy mẫu. 39/39 hash provenance, bảng hash HTTP và build trên đĩa khớp. |
+| `python -I -c` đối chiếu danh sách ca controls với khai báo `Invoke-Control` và các hash báo cáo với file trên đĩa và `git show 7a03068:<path>`. So SHA-256 hai bản `docker.exe` trên đĩa. | 16/23/16 dòng PASS tương ứng, `failed_controls=0` và 18/18 mục hash khớp. Chỉ guarded có dòng exit 0. Hai tệp Docker khớp đủ SHA-256, log môi trường ghi tiền tố 12 ký tự. |
+| `python -I -c` quét sáu file evidence cục bộ và đối chiếu các giá trị cục bộ bằng phép so trong bộ nhớ | 0 kết quả cho mẫu UUID/JWT, khóa API, private key, Bearer và thông tin xác thực trong URL hoặc phép gán. Không gặp sáu UUID trong seed/ownership r1, hai JWT hay hai giá trị cấu hình nhạy cảm đã dùng để đối chiếu. Chỉ in số đếm. |
+
+### Kiểm lại NM1–NM5
+
+| ID | Trạng thái | Đối chiếu |
+|---|---|---|
+| NM1 | **Đóng** | Mục 6 giới hạn kết luận theo các phần fingerprint đã đo. Hai mốc có 21 bảng public/75 hàng, cùng hash hàng và schema, cùng thuộc tính role. Chênh lệch duy nhất là `auth.refresh_tokens_id_seq.last_value` từ `null` lên `1`. “Phù hợp với” và NOT RUN cho quy nguyên nhân cụ thể đúng mức bằng chứng. [Bàn giao](machine_handoff_20261201.md#L73) |
+| NM2 | **Đóng** | Hai gate đổi từ `in_progress` v2 sang `completed` v3. Các số đếm completion và exact-request đều 0→1 theo bộ lọc SQL. Cụ thể, `complete_operations` lọc `complete_session` và request ID có trong audit của buổi, còn `completed_audits` lọc buổi và `SESSION_COMPLETED`. Hai phép đếm exact áp dụng thêm phạm vi request tương ứng, với Owner ở phép đếm operation. Actor của audit giữ NOT RUN. Hai charge 100.000 đồng, payment 0 và 7/7 số đếm cleanup bằng 0. [Bàn giao](machine_handoff_20261201.md#L73) · [SQL](web_lifecycle_copy_20261113_evidence/lifecycle_fixture.py#L63) |
+| NM3 | **Đóng** | Guarded có log cục bộ 23/23 và dòng exit 0. Native và twophase mỗi bộ 16/16, là bản chép được ghi nguồn là phiên Claude Code, với exit code không in ra. Tên và thứ tự ca, tổng và hash khớp mã trên máy và blob `7a03068`. Bản chép được kiểm về tính nhất quán, còn transcript gốc chưa được đối chiếu. Việc đưa log guarded vào commit thuộc NM6. [Bàn giao](machine_handoff_20261201.md#L71) · [Bản chép](machine_newsetup_20261201_evidence/controls_native_twophase_owner_run.txt) |
+| NM4 | **Đóng** | Receipt ghi r1 từ 11:17:06 đến 11:17:48 giờ VN. `env_check.log` ghi thu lại lúc 11:28:54, có Kong CLI đã dừng, map 54321 và policy `unless-stopped`, bốn container Android chạy, hai probe HTTP 200 và bảng phiên bản sau r1. Tình trạng lúc dựng và exit build được ghi nguồn điều phối. Phiên bản agy lúc r1 được để bất định. Log analyze/test có exit 0, lần lượt 0 issue và 250 PASS + 1 skip, phù hợp với ghi nhận chạy lại sau r1. Hai log Flutter không tự ghi SHA. Provenance r1 và Git xác nhận phần source app/build giữ nguyên qua delta tài liệu. Việc đưa các log cục bộ vào commit thuộc NM6. [Bàn giao](machine_handoff_20261201.md#L69) |
+| NM5 | **Đóng** | Bản wrapper đúng byte, bỏ start/readiness/stop và ghi điều kiện stack sẵn sàng trước baseline. `containers-initial.txt` xác nhận bốn container `running` ở đầu. Lệnh `docker ps` ở cuối wrapper phù hợp mô tả về stdout. Hồ sơ `.build/` được giao không có bản lưu stdout ngoài của wrapper để đối chiếu dòng đó. Log môi trường xác nhận bốn container đang chạy lúc thu sau r1. [Bàn giao](machine_handoff_20261201.md#L73) · [Wrapper](machine_newsetup_20261201_evidence/run_2p_nm_r1.ps1#L24) |
+
+### Phát hiện mới
+
+| ID | Mức | File:dòng | Mô tả | Cách sửa |
+|---|---|---|---|---|
+| NM6 | P2 | [machine_handoff_20261201.md:69](machine_handoff_20261201.md#L69) · [dòng 70](machine_handoff_20261201.md#L70) · [dòng 71](machine_handoff_20261201.md#L71) · [dòng 72](machine_handoff_20261201.md#L72) | `env_check.log`, `flutter_analyze.log`, `flutter_test_tail.log` và `controls_guarded_owner_run.log` chỉ có tại máy review. Quy tắc `*.log` loại cả bốn khỏi tree `1c3bfb8`. Checkout mới không mở được các liên kết và không thể kiểm lại nguồn của số liệu tương ứng. | Lưu bốn bản đã rà soát trong Git dưới tên được theo dõi hoặc với ngoại lệ hẹp, cập nhật các liên kết tương ứng và kiểm cả bốn đích từ tree của commit. |
+
+### NOT RUN
+
+- Reviewer chỉ kiểm tài liệu, Git và artifact đã lưu. Chưa chạy lại Firefox/Playwright, harness, controls, Docker/HTTP/SQL, fixture, setup hoặc Flutter build/analyze/test trong vòng này.
+- Chưa đối chiếu transcript gốc hay exit code native/twophase, exit build, phiên bản công cụ tại thời điểm r1, thao tác admin hoặc trạng thái container ngay khi wrapper kết thúc. Log môi trường là ảnh chụp trạng thái sau r1.
+- Actor của audit và việc quy delta sequence cho sự kiện Auth cụ thể giữ NOT RUN. Các giới hạn runtime và nghiệm thu của vòng 1 tiếp tục áp dụng. Receipt vẫn PASS cho một lượt lifecycle local hai pha cùng phiên. QA trình duyệt độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa hoàn tất.
+
+**Chưa đạt cho phạm vi ghi nhận mục 6 tại `1c3bfb8` — còn mở 0 P0, 0 P1, 1 P2.**
