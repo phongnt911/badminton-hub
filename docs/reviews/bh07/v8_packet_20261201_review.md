@@ -1,6 +1,6 @@
 # Review độc lập tài liệu BH-07/V8 ngày 01/12/2026
 
-**Kết luận hiện hành — Vòng 2 (`f705801`).** Chưa đạt trong phạm vi docs. Còn mở 7 phát hiện (0 P0, 1 P1, 6 P2).
+**Kết luận hiện hành — Vòng 3 (`831b12d`).** Chưa đạt trong phạm vi docs. Còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).
 
 ## Phạm vi và SHA
 
@@ -85,3 +85,45 @@ Rà soát độc lập hai tài liệu tại `f70580150ed2c2cda081c6bab30c338b30
 - Chưa xác minh log cài SDK/AVD hoặc chạy matrix Android. Coverage V2b còn thiếu, V3 managed backup/PITR, V5 release/restore và V7 load/pilot giữ trạng thái kỹ thuật hiện có. V6 ngoài phạm vi. V8 và các quyết định owner vẫn chưa hoàn tất.
 
 **Chưa đạt trong phạm vi docs tại `f705801` — còn mở 7 phát hiện (0 P0, 1 P1, 6 P2).**
+
+## Vòng 3 (831b12d)
+
+Rà soát độc lập [ma trận](bh07_completion_status_20261110.md) và [bảng quyết định 01/12](bh07_v8_risk_decision_packet_20261201.md) trên nhánh `feat/bh07-completion-local`, base `f70580150ed2c2cda081c6bab30c338b30116e8d`, candidate `831b12d2db9982e6998d8099c95699ddc32901fa`. Nguồn mới trong delta gồm bàn giao Android và đính chính AR2 ở `2dbefb2`, bản sửa control AR1 và báo cáo AGY vòng 1 ở `d19c7b9`. Trong lúc rà, HEAD tiến tới `c57cb08`. Commit đó chỉ thêm kết luận AGY vòng 2, chốt Đạt cho phần sửa của Codex và đính chính AR2. Kết luận dưới đây căn cứ vào blob tại `831b12d`. [Bàn giao Android](machine_handoff_20261201.md#L89) · [Bàn giao AR2](firefox_os_clipboard_handoff_20261201.md#L245) · [Bàn giao AR1](firefox_os_clipboard_handoff_20261201.md#L249) · [Kết luận AGY tại candidate](firefox_os_clipboard_review_agy_20261201.md#7-kết-luận)
+
+### Lệnh và phép kiểm
+
+| Lệnh hoặc phép kiểm | Kết quả |
+|---|---|
+| `git status --short --branch`, `git log -7 --oneline`, `git rev-parse HEAD f705801 2dbefb2 d19c7b9 831b12d 831b12d^ 1f8825f 91b540c` | Khi bắt đầu, HEAD là `831b12d` trên đúng nhánh. Các mốc nguồn phân giải. Cha trực tiếp của candidate là `d19c7b9`. |
+| `git diff f705801 831b12d -- docs/reviews/bh07/bh07_completion_status_20261110.md docs/reviews/bh07/bh07_v8_risk_decision_packet_20261201.md` và các biến thể `--numstat`, `--check` | Hai tài liệu mục tiêu có 11 dòng thêm, 11 dòng bỏ. `--check` exit 0. |
+| `git show 831b12d:<path>`, tách link Markdown, `git ls-tree -r --name-only 831b12d -- <đích>`, `git grep -n -E` cho các heading đích | 57/57 link ma trận, 19/19 link bảng 01/12 và 14/14 link bảng 10/11 phân giải tới 45 đường dẫn khác nhau. Cả 16 lượt `#L…` trỏ đúng heading. Bàn giao `#L66`, `#L75`, `#L89` lần lượt là mục 6, đầu cụm 7–8 và mục 9. Readiness `#L147`, `#L155`, `#L200`, `#L216`, `#L255`, `#L263` lần lượt là §4.3, §4.4, §4.5, §4.7, §4.10, §4.11. Fragment theo tên heading §4.11 trong ma trận cũng khớp. |
+| `git rev-parse <revision>:<bảng-10/11>` với `f705801` và `831b12d`, `git hash-object --no-filters <bảng-10/11>`, `git cat-file -s 8763e459ec997e6055c1ba75631573d8ee99506e` | Bảng lịch sử giữ nguyên 6.081 byte. Hai commit và file checkout thô cùng hash Git `8763e459ec997e6055c1ba75631573d8ee99506e`. |
+| `git show --stat --oneline 2dbefb2 d19c7b9`, `git show <sha> -- <bàn giao clipboard>` với cả hai SHA, `git grep -n` tìm kết luận AGY và `neon-high` tại `831b12d` | Xác định riêng mốc đính chính AR2 và mốc sửa AR1. Blob AGY tại candidate kết thúc ở vòng 1, verdict Chưa đạt với 2 P2. Tên `neon-high` xuất hiện trong claim đang review và phần ghi nhận claim ở review này, chưa có nguồn xác nhận. |
+| `git ls-tree -r --name-only 831b12d -- <thư mục bằng chứng máy mới>`, đọc mục 9 và script build/cài, xem ảnh màn hình Khách, `git grep -n -F` tìm nhãn Khách trong `lib` | Có hai artifact Android là script và ảnh. Script cấu hình local, cài APK, đặt `adb reverse` và mở app. Ảnh khớp giao diện Khách. Hồ sơ chưa có kết quả một request của app qua API local. |
+
+### Trạng thái các VP còn mở sau vòng 2
+
+| ID | Mức | Trạng thái | Đối chiếu và cách sửa phần còn mở |
+|---|---|---|---|
+| VP2 | P1 | Đóng | V3 A yêu cầu cả bằng chứng cấu hình và phép kiểm offsite, mã hóa và thực thi retention. Giữ giới hạn restore thủ công là bằng chứng từng phần và các điều kiện B trước remote release. [Bảng 01/12:29](bh07_v8_risk_decision_packet_20261201.md#L29) · [Readiness:204](bh07_readiness.md#L204) |
+| VP4 | P2 | Đóng | Hai tài liệu gắn `#L66` vào mục 6 và `#L75` vào cụm 7–8. Độ che hình học 1.0 giới hạn ở 33 thời điểm lấy mẫu. Hiệu lực pref trong Firefox vẫn chưa đo. Hai review lifecycle chốt Đạt cho hồ sơ ghi nhận. [Ma trận:1](bh07_completion_status_20261110.md#L1) · [Bảng 01/12:8–9](bh07_v8_risk_decision_packet_20261201.md#L8) · [Giới hạn mục 8](machine_handoff_20261201.md#L87) |
+| VP5 | P2 | Mở | Bảng 01/12 đã dẫn đúng phạm vi review `1f8825f..91b540c` và verdict AGY vòng 1. Ma trận vẫn ghi chưa có review độc lập trên bản sửa cuối ở cả đầu file và hàng V2, thiếu mốc thời gian và delta tương ứng. Bảng còn gộp hai sửa vào `d19c7b9`, trong khi AR2 đính chính tại `2dbefb2` và AR1 do Codex sửa ở `d19c7b9`. Tại candidate có tự kiểm Node cho AR1 và chưa có kết luận AGY sau sửa trong blob. Đồng bộ hai tài liệu theo từng mốc. Ghi verdict AGY theo bản đã lưu, bỏ hoặc dẫn nguồn cho `neon-high`, giữ r9 là runtime do điều phối viên chạy. [Ma trận:1](bh07_completion_status_20261110.md#L1) · [Hàng V2](bh07_completion_status_20261110.md#L27) · [Bảng 01/12:10](bh07_v8_risk_decision_packet_20261201.md#L10) · [AGY vòng 1](firefox_os_clipboard_review_agy_20261201.md#7-kết-luận) · [Bàn giao AR2/AR1](firefox_os_clipboard_handoff_20261201.md#L245) |
+| VP6 | P2 | Đóng | Hàng V2 đánh dấu lần dừng Android là lịch sử. Mục 9 ghi lời yêu cầu 01/12 và việc SDK/emulator đã dựng, app mở tới màn hình Khách. Trạng thái matrix chưa chạy và điều kiện owner chấp thuận dùng emulator thay thiết bị thật được giữ. Cách diễn đạt về API local được theo dõi ở VP12. [Ma trận:27](bh07_completion_status_20261110.md#L27) · [Bảng 01/12:26](bh07_v8_risk_decision_packet_20261201.md#L26) · [Mục 9](machine_handoff_20261201.md#L89) · [Readiness §4.3](bh07_readiness.md#L147) |
+| VP8 | P2 | Đóng | B của hàng QA Firefox chỉ xử lý phần thiếu QA độc lập cho lifecycle/clipboard 01/12. B giữ nguyên trạng thái FAIL lịch sử và phần matrix chưa đo. [Bảng 01/12:27](bh07_v8_risk_decision_packet_20261201.md#L27) |
+| VP9 | P2 | Đóng | V2b B yêu cầu owner ghi biện pháp giám sát client trong văn bản riêng của V2b. [Bảng 01/12:28](bh07_v8_risk_decision_packet_20261201.md#L28) · [Readiness:198](bh07_readiness.md#L198) |
+| VP11 | P2 | Đóng | Câu dẫn giới hạn verdict Đạt của Codex xhigh vào hồ sơ lifecycle mục 6–8. Clipboard r9 có verdict runtime và trạng thái review riêng. [Bảng 01/12:7](bh07_v8_risk_decision_packet_20261201.md#L7) · [Review mục 6](firefox_lifecycle_2p_newmachine_review_20261201.md#L115) · [Review mục 7–8](firefox_lifecycle_poff_newmachine_review_20261201.md#L117) |
+
+VP1, VP3, VP7 và VP10 giữ trạng thái đóng từ vòng 2.
+
+### Phát hiện mới
+
+| ID | P0/P1/P2 | file:dòng | Mô tả | Cách sửa |
+|---|---|---|---|---|
+| VP12 | P2 | [bh07_v8_risk_decision_packet_20261201.md:11](bh07_v8_risk_decision_packet_20261201.md#L11) | Cụm “mở app tới màn hình Khách qua stack local” hàm ý app đã kết nối thành công tới stack. Mục 9 ghi build debug trỏ loopback và đặt `adb reverse`. Ảnh xác nhận UI Khách, còn script chỉ kiểm cài/mở app, PID và ảnh. Chưa có request/response API từ emulator để xác nhận kết nối. | Ghi “đã cài APK debug cấu hình cho stack local, đặt `adb reverse` và mở tới màn hình Khách”. Giữ kết nối API từ emulator là chưa xác minh và matrix Android là NOT RUN. [Bàn giao:93](machine_handoff_20261201.md#L93) · [Script](machine_newsetup_20261201_evidence/android_app_build_install.ps1) · [Ảnh màn hình](machine_newsetup_20261201_evidence/android_emulator_guest_launch.png) |
+
+### NOT RUN
+
+- Vòng 3 chưa chạy Firefox/Playwright, controls PowerShell, Win32 clipboard, Android/iOS/Safari, Flutter build/analyze/test, Docker, DB runner hay HTTP/SQL. Runtime Firefox là bằng chứng kế thừa của điều phối viên. QA runtime Firefox độc lập, hiệu lực pref trong trình duyệt, độ che giữa các mẫu và route VietQR giữa hai bước Guest vẫn chưa xác minh.
+- Chưa chạy kết nối API hay matrix Android từ emulator. Phần coverage V2b còn thiếu, V3 managed backup/PITR/offsite, V5 release/restore và V7 load/pilot giữ trạng thái kỹ thuật hiện có. V6 ngoài phạm vi. V8 và các quyết định owner chưa hoàn tất.
+
+**Chưa đạt trong phạm vi docs tại `831b12d` — còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).**
