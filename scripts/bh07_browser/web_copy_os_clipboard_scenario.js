@@ -18,48 +18,48 @@ async page => {
 
   // Validate step and injected constants before any browser interaction
   if (STEP !== 'cohost_copy' && STEP !== 'guest_copy_account' && STEP !== 'guest_copy_reference') {
-    throw new Error('Guard failed: STEP must be cohost_copy, guest_copy_account, or guest_copy_reference');
+    throw new Error('INVALID_DRIVER_STEP');
   }
   if (STEP === 'cohost_copy') {
     if (EXPECTED_RECEIVER !== null || EXPECTED_DOC_TIME_ORIGIN !== null) {
-      throw new Error('Guard failed: cohost_copy must have null EXPECTED_RECEIVER and EXPECTED_DOC_TIME_ORIGIN');
+      throw new Error('INVALID_COHOST_DRIVER_CONFIG');
     }
   } else if (STEP === 'guest_copy_account') {
     if (!EXPECTED_RECEIVER || typeof EXPECTED_RECEIVER !== 'object' || Array.isArray(EXPECTED_RECEIVER)) {
-      throw new Error('Guard failed: EXPECTED_RECEIVER must be a non-null plain object in guest_copy_account');
+      throw new Error('GUEST_RECEIVER_INVALID');
     }
     const receiverKeys = Object.keys(EXPECTED_RECEIVER).sort();
     const expectedKeys = ['account_name', 'account_number', 'bank_code', 'reference'];
     if (receiverKeys.length !== expectedKeys.length || receiverKeys.some((k, idx) => k !== expectedKeys[idx])) {
-      throw new Error('Guard failed: EXPECTED_RECEIVER keys mismatch');
+      throw new Error('GUEST_RECEIVER_KEYS_MISMATCH');
     }
     for (const key of expectedKeys) {
       const value = EXPECTED_RECEIVER[key];
       if (typeof value !== 'string' || value.trim().length === 0) {
-        throw new Error(`Guard failed: EXPECTED_RECEIVER.${key} must be a non-empty string`);
+        throw new Error('GUEST_RECEIVER_VALUE_INVALID');
       }
     }
     if (EXPECTED_DOC_TIME_ORIGIN !== null) {
-      throw new Error('Guard failed: guest_copy_account must have null EXPECTED_DOC_TIME_ORIGIN');
+      throw new Error('INVALID_GUEST_ACCOUNT_TIME_ORIGIN');
     }
   } else {
     // STEP === 'guest_copy_reference'
     if (EXPECTED_RECEIVER !== null) {
-      throw new Error('Guard failed: guest_copy_reference must have null EXPECTED_RECEIVER');
+      throw new Error('INVALID_GUEST_REFERENCE_RECEIVER');
     }
     if (
       typeof EXPECTED_DOC_TIME_ORIGIN !== 'number' ||
       !Number.isFinite(EXPECTED_DOC_TIME_ORIGIN) ||
       EXPECTED_DOC_TIME_ORIGIN <= 0
     ) {
-      throw new Error('Guard failed: EXPECTED_DOC_TIME_ORIGIN must be a positive finite number in guest_copy_reference');
+      throw new Error('INVALID_GUEST_REFERENCE_TIME_ORIGIN');
     }
   }
 
   // Guard loopback origin and initial page URL before attaching listeners or navigating
   const expectedBase = new URL(BASE_URL);
   if (expectedBase.origin !== 'http://127.0.0.1:8088') {
-    throw new Error('Guard failed: BASE_URL origin must be exactly http://127.0.0.1:8088');
+    throw new Error('INVALID_DRIVER_BASE_ORIGIN');
   }
   const initialUrl = page.url();
   if (STEP === 'guest_copy_reference') {
@@ -84,10 +84,10 @@ async page => {
     try {
       initialOrigin = new URL(initialUrl).origin;
     } catch (_) {
-      throw new Error('Guard failed: invalid initial page URL');
+      throw new Error('INVALID_INITIAL_PAGE_URL');
     }
     if (initialOrigin !== expectedBase.origin) {
-      throw new Error('Guard failed: initial page origin does not match http://127.0.0.1:8088');
+      throw new Error('UNEXPECTED_INITIAL_PAGE_ORIGIN');
     }
   }
 
@@ -145,7 +145,7 @@ async page => {
 
   async function ensureGuestContextVietqrGuard(mustAlreadyExist) {
     if (!ctx || typeof ctx.route !== 'function' || typeof ctx.on !== 'function') {
-      throw new Error('Guard failed: Playwright BrowserContext with route and listeners is required');
+      throw new Error('VIETQR_CONTEXT_ROUTE_UNAVAILABLE');
     }
     const existing = ctx[VIETQR_GUARD_SYM];
     if (mustAlreadyExist) {
@@ -155,9 +155,9 @@ async page => {
         existing.scope !== 'context' ||
         existing.keptActive !== true ||
         !(existing.pendingReqs instanceof Set) ||
-        typeof existing.abortFailedCount !== 'number'
+        typeof existing.fulfillFailedCount !== 'number'
       ) {
-        throw new Error('Guard failed: persistent VietQR context route is not active');
+        throw new Error('VIETQR_CONTEXT_ROUTE_INACTIVE');
       }
       return existing;
     }
@@ -168,13 +168,13 @@ async page => {
       installed: true,
       scope: 'context',
       pattern: VIETQR_ROUTE_PATTERN,
-      routeAbortCount: 0,
-      abortFailedCount: 0,
+      routeFulfilledCount: 0,
+      fulfillFailedCount: 0,
       seenCount: 0,
       escapedCount: 0,
       pendingReqs: new Set(),
       keptActive: true,
-      abortStartedReqs: new WeakSet(),
+      fulfillStartedReqs: new WeakSet(),
     };
     ctx.on('request', req => {
       if (isVietqrRequest(req)) {
@@ -183,28 +183,34 @@ async page => {
       }
     });
     ctx.on('requestfinished', req => {
-      if (isVietqrRequest(req)) {
+      if (isVietqrRequest(req) && !guard.fulfillStartedReqs.has(req)) {
         guard.pendingReqs.delete(req);
         guard.escapedCount++;
       }
     });
     ctx.on('requestfailed', req => {
-      if (isVietqrRequest(req) && !guard.abortStartedReqs.has(req)) {
-        guard.pendingReqs.delete(req);
+      if (isVietqrRequest(req)) {
+        if (!guard.fulfillStartedReqs.has(req)) guard.pendingReqs.delete(req);
         guard.escapedCount++;
       }
     });
     await ctx.route(VIETQR_ROUTE_PATTERN, async route => {
       const req = (route && typeof route.request === 'function') ? route.request() : null;
       if (req) {
-        guard.abortStartedReqs.add(req);
+        guard.fulfillStartedReqs.add(req);
         guard.pendingReqs.add(req);
       }
       try {
-        await route.abort();
-        guard.routeAbortCount++;
+        // A local HTTP response avoids the CORS/network error from an aborted request.
+        await route.fulfill({
+          status: 404,
+          headers: { 'access-control-allow-origin': expectedBase.origin },
+          contentType: 'text/plain',
+          body: '',
+        });
+        guard.routeFulfilledCount++;
       } catch (_) {
-        guard.abortFailedCount++;
+        guard.fulfillFailedCount++;
       } finally {
         if (req) {
           guard.pendingReqs.delete(req);
@@ -215,28 +221,28 @@ async page => {
     return guard;
   }
 
-  async function finalizeGuestVietqrBlock(guard, requireAtLeastOneAbort) {
+  async function finalizeGuestVietqrBlock(guard, requireAtLeastOneFulfill) {
     for (let i = 0; i < 6 && guard.pendingReqs.size > 0; i++) {
       await page.waitForTimeout(25);
     }
     const pendingCount = guard.pendingReqs.size;
-    if (guard.abortFailedCount > 0 || guard.escapedCount > 0) {
-      throw new Error('VietQR request escaped or route abort failed');
+    if (guard.fulfillFailedCount > 0 || guard.escapedCount > 0) {
+      throw new Error('VIETQR_ROUTE_FAILED');
     }
-    if (pendingCount > 0 || guard.seenCount !== guard.routeAbortCount) {
-      throw new Error('VietQR request counters incomplete (seen/abort/pending mismatch)');
+    if (pendingCount > 0 || guard.seenCount !== guard.routeFulfilledCount) {
+      throw new Error('VIETQR_ROUTE_COUNTERS_INCOMPLETE');
     }
-    if (requireAtLeastOneAbort && guard.routeAbortCount < 1) {
-      throw new Error('Expected at least one aborted https://img.vietqr.io/** request');
+    if (requireAtLeastOneFulfill && guard.routeFulfilledCount < 1) {
+      throw new Error('VIETQR_ROUTE_NOT_TRIGGERED');
     }
     return {
       route_scope: guard.scope,
       route_kept_active_after_step: guard.keptActive,
-      route_abort_count: guard.routeAbortCount,
+      route_fulfilled_count: guard.routeFulfilledCount,
       vietqr_seen_count: guard.seenCount,
       vietqr_escaped_count: guard.escapedCount,
       vietqr_pending_count: pendingCount,
-      vietqr_abort_failed_count: guard.abortFailedCount,
+      vietqr_fulfill_failed_count: guard.fulfillFailedCount,
     };
   }
 
@@ -249,17 +255,17 @@ async page => {
     try {
       currentOrigin = new URL(page.url()).origin;
     } catch (_) {
-      throw new Error('Guard failed: invalid page URL after navigation');
+      throw new Error('INVALID_PAGE_URL_AFTER_NAVIGATION');
     }
     if (currentOrigin !== expectedBase.origin) {
-      throw new Error('Guard failed: page origin left http://127.0.0.1:8088');
+      throw new Error('PAGE_LEFT_LOOPBACK_ORIGIN');
     }
   }
 
   async function getPositiveDocumentTimeOrigin() {
     const val = await page.evaluate(() => (typeof performance !== 'undefined' ? performance.timeOrigin : null));
     if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
-      throw new Error('Document performance.timeOrigin is missing or invalid');
+      throw new Error('INVALID_DOCUMENT_TIME_ORIGIN');
     }
     return val;
   }
@@ -307,7 +313,7 @@ async page => {
     await page.waitForTimeout(400);
   }
 
-  async function waitForSnapshot(predicate, errorMsg, timeoutMs = 15000, pollIntervalMs = 400) {
+  async function waitForSnapshot(predicate, errorCode, timeoutMs = 15000, pollIntervalMs = 400) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       const snap = await page.locator('body').ariaSnapshot();
@@ -316,7 +322,7 @@ async page => {
       }
       await page.waitForTimeout(pollIntervalMs);
     }
-    throw new Error(errorMsg);
+    throw new Error(errorCode);
   }
 
   async function settleInput() {
@@ -324,10 +330,10 @@ async page => {
       new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
       new Promise(resolve => setTimeout(() => resolve(false), 5000)),
     ]));
-    if (!committed) throw new Error('Input frame commit timed out');
+    if (!committed) throw new Error('LOGIN_INPUT_FRAME_TIMEOUT');
   }
 
-  async function enterInput(field, value, label) {
+  async function enterInput(field, value) {
     await field.waitFor({ state: 'visible', timeout: 10000 });
     for (let attempt = 0; attempt < 2; attempt++) {
       await field.click();
@@ -338,7 +344,7 @@ async page => {
       await settleInput();
       if (await field.inputValue() === value) return;
     }
-    throw new Error(`Input ${label} did not retain the typed value`);
+    throw new Error('LOGIN_INPUT_VALUE_NOT_RETAINED');
   }
 
   async function bootstrapFreshGuestAndLogin(email, expectedIdentity) {
@@ -354,7 +360,7 @@ async page => {
         break;
       }
       if (Date.now() >= bootstrapDeadline) {
-        throw new Error('Guest home bootstrap timed out waiting for visible "Tài Khoản" tab');
+        throw new Error('ACCOUNT_TAB_NOT_VISIBLE');
       }
       await page.waitForTimeout(400);
     }
@@ -363,7 +369,7 @@ async page => {
 
     await waitForSnapshot(
       snap => snap.includes('Bạn đang xem dưới dạng khách') && snap.includes('Đăng Nhập / Đăng Ký'),
-      'Expected fresh guest state on Account tab before login'
+      'FRESH_GUEST_STATE_MISSING'
     );
 
     const loginCta = page.getByRole('button', { name: 'Đăng Nhập / Đăng Ký' });
@@ -372,12 +378,12 @@ async page => {
 
     const emailField = page.getByRole('textbox', { name: 'Email' });
     const passField = page.getByRole('textbox', { name: 'Mật khẩu' });
-    await enterInput(emailField, email, 'email');
-    await enterInput(passField, PASSWORD, 'password');
+    await enterInput(emailField, email);
+    await enterInput(passField, PASSWORD);
     await passField.press('Tab');
     await settleInput();
     if (await emailField.inputValue() !== email || await passField.inputValue() !== PASSWORD) {
-      throw new Error('Login form did not retain both inputs before submission');
+      throw new Error('LOGIN_FORM_VALUES_NOT_RETAINED');
     }
 
     const submitBtn = page.getByRole('button', { name: 'Đăng Nhập', exact: true });
@@ -386,7 +392,7 @@ async page => {
 
     await waitForSnapshot(
       snap => snap.includes(expectedIdentity) && snap.includes('Đã xác thực'),
-      'Login failed: expected authenticated actor state not found in semantic snapshot'
+      'AUTHENTICATED_ACTOR_STATE_MISSING'
     );
   }
 
@@ -400,7 +406,7 @@ async page => {
 
       await waitForSnapshot(
         snap => snap.includes(SESSION_TITLE) && snap.includes('Tổng kết buổi'),
-        'Cohost session detail missing session title or "Tổng kết buổi"'
+        'COHOST_SESSION_DETAIL_MISSING'
       );
 
       const summaryBtn = page.getByRole('button', { name: /^Tổng kết buổi/ });
@@ -412,14 +418,14 @@ async page => {
           snap.includes('Tổng kết buổi') &&
           snap.includes(SESSION_TITLE) &&
           snap.includes('Chỉ xem số lượng'),
-        'Cohost summary screen missing title or "Chỉ xem số lượng"'
+        'COHOST_SUMMARY_MISSING'
       );
 
       const hasPresent = /(?:Có mặt|Có mặt:)\s+2(?!\d)/.test(summarySnap);
       const hasAbsent = /(?:Vắng|Vắng:)\s+0(?!\d)/.test(summarySnap);
       const hasConfirmed = /(?:Đã xác nhận|Đã xác nhận:)\s+2(?!\d)/.test(summarySnap);
       if (!hasPresent || !hasAbsent || !hasConfirmed) {
-        throw new Error('Cohost summary attendance counts mismatch: expected 2/0/2');
+        throw new Error('COHOST_SUMMARY_COUNTS_MISMATCH');
       }
 
       const forbiddenUiTokens = [
@@ -436,7 +442,7 @@ async page => {
         'VND',
       ];
       if (forbiddenUiTokens.some(token => summarySnap.includes(token))) {
-        throw new Error('Forbidden finance group, labels, currency, or amounts visible in Cohost summary');
+        throw new Error('COHOST_SUMMARY_FORBIDDEN_FINANCE');
       }
 
       const docOriginBeforeCopy = await getPositiveDocumentTimeOrigin();
@@ -447,13 +453,13 @@ async page => {
 
       await waitForSnapshot(
         snap => snap.includes('Đã sao chép tổng kết buổi.'),
-        'Cohost copy confirmation snackbar "Đã sao chép tổng kết buổi." not found'
+        'COHOST_COPY_SNACKBAR_MISSING'
       );
 
       assertLoopbackOrigin();
       const docOriginAfterCopy = await getPositiveDocumentTimeOrigin();
       if (docOriginAfterCopy !== docOriginBeforeCopy) {
-        throw new Error('Document timeOrigin changed unexpectedly during cohost_copy');
+        throw new Error('COHOST_COPY_DOCUMENT_CHANGED');
       }
 
       return {
@@ -480,7 +486,7 @@ async page => {
 
       const guestDetailSnap = await waitForSnapshot(
         snap => snap.includes(SESSION_TITLE) && snap.includes('Phần phí của tôi'),
-        'Guest A session detail missing session title or "Phần phí của tôi"'
+        'GUEST_SESSION_DETAIL_MISSING'
       );
 
       if (
@@ -488,7 +494,7 @@ async page => {
         guestDetailSnap.includes('Tài chính & thu tiền') ||
         guestDetailSnap.includes('Tài chính tổng hợp')
       ) {
-        throw new Error('Forbidden management or summary visible in Guest A session detail');
+        throw new Error('GUEST_DETAIL_FORBIDDEN_MANAGEMENT');
       }
 
       const ownFeeBtn = page.getByRole('button', { name: /^Phần phí của tôi/ });
@@ -501,18 +507,18 @@ async page => {
           snap.includes('Chuyển khoản để thanh toán') &&
           snap.includes(QR_FALLBACK_TEXT) &&
           snap.includes(QR_MANUAL_NOTICE),
-        'Guest A finance screen missing fee summary, QR fallback message, or manual notice'
+        'GUEST_QR_FALLBACK_OR_FEE_UI_MISSING'
       );
 
       if (feeQrSnap.includes('Tài chính tổng hợp') || feeQrSnap.includes('Tổng kết buổi')) {
-        throw new Error('Forbidden summary or aggregate finance visible in Guest A fee screen');
+        throw new Error('GUEST_FEE_FORBIDDEN_FINANCE');
       }
 
       const hasDue = /Phải trả:?\s*100,000\s*VNĐ(?!\d)/.test(feeQrSnap);
       const hasPaid = /Đã trả:?\s*0\s*VNĐ(?!\d)/.test(feeQrSnap);
       const hasOutstanding = /Còn lại:?\s*100,000\s*VNĐ(?!\d)/.test(feeQrSnap);
       if (!hasDue || !hasPaid || !hasOutstanding) {
-        throw new Error('Guest A own-fee mismatch: expected due=100000, paid=0, outstanding=100000');
+        throw new Error('GUEST_FEE_AMOUNTS_MISMATCH');
       }
 
       const bankRe = new RegExp(`Ngân hàng\\s+${escapeRegex(EXPECTED_RECEIVER.bank_code)}\\s+Số tài khoản`);
@@ -527,7 +533,7 @@ async page => {
         !amountRe.test(feeQrSnap) ||
         !refRe.test(feeQrSnap)
       ) {
-        throw new Error('Guest A manual transfer fields did not match expected receiver details');
+        throw new Error('GUEST_RECEIVER_DETAILS_MISMATCH');
       }
 
       // Verify submit CTA exists without clicking it (read-only test)
@@ -542,15 +548,15 @@ async page => {
 
       await waitForSnapshot(
         snap => snap.includes('Đã sao chép Số tài khoản'),
-        'Snackbar "Đã sao chép Số tài khoản" not found after click'
+        'GUEST_ACCOUNT_COPY_SNACKBAR_MISSING'
       );
 
       if (page.url() !== SESSION_URL) {
-        throw new Error('Unexpected URL change after clicking copy account number');
+        throw new Error('GUEST_ACCOUNT_COPY_URL_CHANGED');
       }
       const docOriginAfterCopy = await getPositiveDocumentTimeOrigin();
       if (docOriginAfterCopy !== docOriginBeforeCopy) {
-        throw new Error('Document timeOrigin changed unexpectedly during guest_copy_account');
+        throw new Error('GUEST_ACCOUNT_COPY_DOCUMENT_CHANGED');
       }
 
       const step1VietqrBlock = await finalizeGuestVietqrBlock(guestGuard, true);
@@ -566,7 +572,7 @@ async page => {
         expected_info_matched: true,
         manual_notice_verified: true,
         payment_not_submitted: true,
-        abort_count: step1VietqrBlock.route_abort_count,
+        fulfilled_count: step1VietqrBlock.route_fulfilled_count,
         vietqr_block: step1VietqrBlock,
         recorded_console_summary: consoleSummary,
       };
@@ -575,7 +581,7 @@ async page => {
     // Keep the fee document through the second copy and verify the context route is still active.
     const guestStep2Guard = await ensureGuestContextVietqrGuard(true);
     if (guestStep2Guard.escapedCount > 0) {
-      throw new Error('VietQR request escaped context route block before guest_copy_reference');
+      throw new Error('VIETQR_ESCAPED_BEFORE_GUEST_REFERENCE');
     }
 
     await assertGuestStep2Continuity();
@@ -588,17 +594,22 @@ async page => {
         snap.includes('Chuyển khoản để thanh toán') &&
         snap.includes(QR_FALLBACK_TEXT) &&
         snap.includes(QR_MANUAL_NOTICE),
-      'Guest A finance screen no longer active at start of guest_copy_reference'
+      'GUEST_REF_QR_FALLBACK_OR_FEE_UI_MISSING'
     );
     if (step2FeeSnap.includes('Tài chính tổng hợp') || step2FeeSnap.includes('Tổng kết buổi')) {
-      throw new Error('Forbidden summary or aggregate finance visible in Guest A fee screen');
+      throw new Error('GUEST_FEE_FORBIDDEN_FINANCE');
     }
 
     const submitPaymentBtn2 = page.getByRole('button', { name: 'Tôi đã chuyển khoản', exact: true });
     await submitPaymentBtn2.waitFor({ state: 'visible', timeout: 5000 });
 
     const copyRefBtn = page.getByRole('button', { name: 'Sao chép Nội dung', exact: true });
-    await copyRefBtn.waitFor({ state: 'visible', timeout: 10000 });
+    try {
+      await copyRefBtn.waitFor({ state: 'visible', timeout: 10000 });
+    } catch (err) {
+      if (err?.name === 'TimeoutError') throw new Error('GUEST_REF_COPY_BUTTON_NOT_VISIBLE');
+      throw err;
+    }
     await copyRefBtn.scrollIntoViewIfNeeded();
     await assertGuestStep2Continuity();
     await copyRefBtn.click();
@@ -606,13 +617,13 @@ async page => {
 
     await waitForSnapshot(
       snap => snap.includes('Đã sao chép Nội dung'),
-      'Snackbar "Đã sao chép Nội dung" not found after click'
+      'GUEST_REF_COPY_SNACKBAR_MISSING'
     );
 
     const docOriginFinal = await assertGuestStep2Continuity();
     // Retire the fee document before collecting the final counters. The route stays active through CLI close.
     await page.goto('about:blank', { waitUntil: 'load', timeout: 10000 });
-    if (page.url() !== 'about:blank') throw new Error('Fee document did not retire to about:blank');
+    if (page.url() !== 'about:blank') throw new Error('GUEST_FEE_DOCUMENT_NOT_RETIRED');
     const step2VietqrBlock = await finalizeGuestVietqrBlock(guestStep2Guard, false);
     return {
       ok: true,
@@ -622,7 +633,7 @@ async page => {
       url_origin: expectedBase.origin,
       session_id: SESSION_ID,
       payment_not_submitted: true,
-      abort_count: step2VietqrBlock.route_abort_count,
+      fulfilled_count: step2VietqrBlock.route_fulfilled_count,
       vietqr_block: step2VietqrBlock,
       recorded_console_summary: consoleSummary,
     };
@@ -635,16 +646,12 @@ async page => {
     }
     throw err;
   } finally {
-    const cleanupFailures = [];
     // Persistent VietQR context route is intentionally retained until browser/session closes
     try {
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
     } catch (_) {
-      cleanupFailures.push('removeListeners');
-    }
-    if (cleanupFailures.length > 0) {
-      throw new Error(`Cleanup failed: ${cleanupFailures.join(', ')}`);
+      throw new Error('DRIVER_LISTENER_CLEANUP_FAILED');
     }
   }
 }

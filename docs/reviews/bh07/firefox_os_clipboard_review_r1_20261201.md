@@ -185,3 +185,11 @@ pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1
 - **NOT RUN** Flutter build/analyze/test, Docker/Supabase/SQL, producer file expected và fingerprint DB/Auth. V2, V2b, BH-07 và V8 chưa nghiệm thu.
 
 **Đạt có điều kiện trong phạm vi tooling, chờ điều phối viên chạy lại controls, DryRun và smoke. Còn 0 phát hiện chưa có bản sửa. Có sửa trực tiếp.**
+
+## Sửa trực tiếp sau runtime r2
+
+**Codex sửa trực tiếp, không độc lập.** Runtime r2 của điều phối viên cho thấy bước 2 Guest thoát nonzero và console Firefox ghi URL VietQR vào sink CLI. Receipt và log chuẩn hóa r2 thiếu nội dung cần để xác định lỗi gốc của bước 2.
+
+- Harness ghi thêm `driver_error_code` theo allowlist khớp chính xác thông điệp cố định, hoặc `UNLISTED_DRIVER_ERROR`. Controls kiểm mã đã biết, chuỗi có canary bị loại và canary vắng trong receipt/log.
+- Driver chuyển route VietQR sang `fulfill()` với 404 cục bộ và header CORS cho origin app. `route_fulfilled_count` chỉ tăng sau khi promise thành công. Gate bộ đếm, UI fallback QR và sink audit canary vẫn được áp dụng.
+- `node --check` và ba probe Node với mock exit `0`. Controls PowerShell, hai DryRun harness và smoke DryRun chờ điều phối viên. Hiệu quả trên console Firefox thật và kết quả Guest bước 2 trên bản sửa vẫn **NOT RUN**. [Bàn giao và lệnh kiểm lại](firefox_os_clipboard_handoff_20261201.md#codex-sửa-trực-tiếp-sau-runtime-r2)

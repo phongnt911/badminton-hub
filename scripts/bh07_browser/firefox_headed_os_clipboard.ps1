@@ -93,12 +93,51 @@ function Import-OsClipboardHarnessHelpers {
         foreach ($def in $defs) {
             if ($def.Name -ceq 'Write-GuardedNormalizedDriverLog') {
                 $fnText = $def.Extent.Text -replace '^\s*function\s+Write-GuardedNormalizedDriverLog', 'function script:Write-GuardedNormalizedDriverLogBase'
+            } elseif ($def.Name -ceq 'Test-GuardedDriverOutcome') {
+                $fnText = $def.Extent.Text -replace '^\s*function\s+Test-GuardedDriverOutcome', 'function script:Test-GuardedDriverOutcomeBase'
             } else {
                 $fnText = $def.Extent.Text -replace '^\s*function\s+', 'function script:'
             }
             . ([scriptblock]::Create($fnText))
         }
     }
+}
+
+function Test-GuardedDriverOutcome {
+    param([int]$ExitCode, [string]$RawOutput)
+
+    $outcome = Test-GuardedDriverOutcomeBase -ExitCode $ExitCode -RawOutput $RawOutput
+    if ($ExitCode -ne 0) {
+        # Accept only the CLI's single-line error envelope and a literal template code.
+        $message = [regex]::Match($RawOutput, '\A### Error(?:\r\n|\n|\r)(?:Error: )?([A-Z][A-Z0-9_]*)(?:\r\n|\n|\r)*\z').Groups[1].Value
+        $outcome.driver_result['driver_error_code'] = if ($message -cin @(
+            'ACCOUNT_TAB_NOT_VISIBLE', 'AUTHENTICATED_ACTOR_STATE_MISSING',
+            'COHOST_COPY_DOCUMENT_CHANGED', 'COHOST_COPY_SNACKBAR_MISSING',
+            'COHOST_SESSION_DETAIL_MISSING', 'COHOST_SUMMARY_COUNTS_MISMATCH',
+            'COHOST_SUMMARY_FORBIDDEN_FINANCE', 'COHOST_SUMMARY_MISSING',
+            'DOCUMENT_CHANGED', 'UNEXPECTED_URL',
+            'DRIVER_LISTENER_CLEANUP_FAILED', 'FRESH_GUEST_STATE_MISSING',
+            'GUEST_ACCOUNT_COPY_DOCUMENT_CHANGED', 'GUEST_ACCOUNT_COPY_SNACKBAR_MISSING',
+            'GUEST_ACCOUNT_COPY_URL_CHANGED', 'GUEST_DETAIL_FORBIDDEN_MANAGEMENT',
+            'GUEST_FEE_AMOUNTS_MISMATCH', 'GUEST_FEE_DOCUMENT_NOT_RETIRED',
+            'GUEST_FEE_FORBIDDEN_FINANCE', 'GUEST_QR_FALLBACK_OR_FEE_UI_MISSING',
+            'GUEST_RECEIVER_DETAILS_MISMATCH', 'GUEST_RECEIVER_INVALID',
+            'GUEST_RECEIVER_KEYS_MISMATCH', 'GUEST_RECEIVER_VALUE_INVALID',
+            'GUEST_REF_COPY_BUTTON_NOT_VISIBLE', 'GUEST_REF_COPY_SNACKBAR_MISSING',
+            'GUEST_REF_QR_FALLBACK_OR_FEE_UI_MISSING', 'GUEST_SESSION_DETAIL_MISSING',
+            'INVALID_COHOST_DRIVER_CONFIG', 'INVALID_DOCUMENT_TIME_ORIGIN',
+            'INVALID_DRIVER_BASE_ORIGIN', 'INVALID_DRIVER_STEP',
+            'INVALID_GUEST_ACCOUNT_TIME_ORIGIN', 'INVALID_GUEST_REFERENCE_RECEIVER',
+            'INVALID_GUEST_REFERENCE_TIME_ORIGIN', 'INVALID_INITIAL_PAGE_URL',
+            'INVALID_PAGE_URL_AFTER_NAVIGATION', 'LOGIN_FORM_VALUES_NOT_RETAINED',
+            'LOGIN_INPUT_FRAME_TIMEOUT', 'LOGIN_INPUT_VALUE_NOT_RETAINED',
+            'PAGE_LEFT_LOOPBACK_ORIGIN', 'UNEXPECTED_INITIAL_PAGE_ORIGIN',
+            'VIETQR_CONTEXT_ROUTE_INACTIVE', 'VIETQR_CONTEXT_ROUTE_UNAVAILABLE',
+            'VIETQR_ESCAPED_BEFORE_GUEST_REFERENCE', 'VIETQR_ROUTE_COUNTERS_INCOMPLETE',
+            'VIETQR_ROUTE_FAILED', 'VIETQR_ROUTE_NOT_TRIGGERED'
+        )) { $message } else { 'UNLISTED_DRIVER_ERROR' }
+    }
+    return $outcome
 }
 
 function Write-GuardedNormalizedDriverLog {
@@ -1130,11 +1169,11 @@ function New-SanitizedVietqrReceiptBlock {
             schema_valid                 = $false
             route_scope                  = 'invalid'
             route_kept_active_after_step = $false
-            route_abort_count            = $null
+            route_fulfilled_count            = $null
             vietqr_seen_count            = $null
             vietqr_escaped_count         = $null
             vietqr_pending_count         = $null
-            vietqr_abort_failed_count    = $null
+            vietqr_fulfill_failed_count    = $null
         }
     }
     $scopeEnum = if ($RawVq.Contains('route_scope') -and ($RawVq['route_scope'] -is [string]) -and ($RawVq['route_scope'] -ceq 'context')) { 'context' } else { 'invalid' }
@@ -1154,11 +1193,11 @@ function New-SanitizedVietqrReceiptBlock {
         schema_valid                 = $SchemaValid
         route_scope                  = $scopeEnum
         route_kept_active_after_step = $keptBool
-        route_abort_count            = (& $toNonNegInt $(if ($RawVq.Contains('route_abort_count')) { $RawVq['route_abort_count'] } else { $null }))
+        route_fulfilled_count            = (& $toNonNegInt $(if ($RawVq.Contains('route_fulfilled_count')) { $RawVq['route_fulfilled_count'] } else { $null }))
         vietqr_seen_count            = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_seen_count')) { $RawVq['vietqr_seen_count'] } else { $null }))
         vietqr_escaped_count         = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_escaped_count')) { $RawVq['vietqr_escaped_count'] } else { $null }))
         vietqr_pending_count         = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_pending_count')) { $RawVq['vietqr_pending_count'] } else { $null }))
-        vietqr_abort_failed_count    = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_abort_failed_count')) { $RawVq['vietqr_abort_failed_count'] } else { $null }))
+        vietqr_fulfill_failed_count    = (& $toNonNegInt $(if ($RawVq.Contains('vietqr_fulfill_failed_count')) { $RawVq['vietqr_fulfill_failed_count'] } else { $null }))
     }
 }
 
@@ -1203,21 +1242,21 @@ function Test-OsClipboardDriverPayload {
         if (($sanFail['route_scope'] -cne 'context') -or ($sanFail['route_kept_active_after_step'] -ne $true)) {
             return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_PERSISTENT'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
-        $abortCnt = $sanFail['route_abort_count']
+        $fulfilledCnt = $sanFail['route_fulfilled_count']
         $seenCnt = $sanFail['vietqr_seen_count']
         $escCnt = $sanFail['vietqr_escaped_count']
         $pendCnt = $sanFail['vietqr_pending_count']
-        $abortFailCnt = $sanFail['vietqr_abort_failed_count']
-        if ($null -eq $abortCnt -or $null -eq $seenCnt -or $null -eq $escCnt -or $null -eq $pendCnt -or $null -eq $abortFailCnt) {
+        $fulfillFailCnt = $sanFail['vietqr_fulfill_failed_count']
+        if ($null -eq $fulfilledCnt -or $null -eq $seenCnt -or $null -eq $escCnt -or $null -eq $pendCnt -or $null -eq $fulfillFailCnt) {
             return [ordered]@{ valid = $false; error = 'INVALID_STEP_DRIVER_PAYLOAD'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
         if ($escCnt -gt 0) {
             return [ordered]@{ valid = $false; error = 'VIETQR_REQUEST_ESCAPED'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
-        if ($abortFailCnt -gt 0 -or $pendCnt -gt 0 -or ($seenCnt -ne $abortCnt)) {
+        if ($fulfillFailCnt -gt 0 -or $pendCnt -gt 0 -or ($seenCnt -ne $fulfilledCnt)) {
             return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_INCOMPLETE'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
-        if ($ExpectedStep -ceq 'guest_copy_account' -and $abortCnt -lt 1) {
+        if ($ExpectedStep -ceq 'guest_copy_account' -and $fulfilledCnt -lt 1) {
             return [ordered]@{ valid = $false; error = 'VIETQR_ROUTE_NOT_TRIGGERED'; document_time_origin = $docOrigin; vietqr_block = $sanFail }
         }
         $vqOut = New-SanitizedVietqrReceiptBlock -RawVq $vqRaw -SchemaValid $true
@@ -1285,6 +1324,7 @@ function New-UnrunOsClipboardStepReceipt {
         $phaseRec['driver_sha256'] = $null
     }
     $phaseRec['step'] = $StepName
+    $phaseRec['driver_error_code'] = $null
     $phaseRec['clipboard'] = New-UnrunClipboardBlock
     return $phaseRec
 }
@@ -1466,6 +1506,7 @@ function Invoke-OsClipboardStep {
 
     $stepReceipt = $stageRes.phase_receipt
     $stepReceipt['step'] = $StepName
+    $stepReceipt['driver_error_code'] = if ($null -ne $stepReceipt['driver_result']) { $stepReceipt['driver_result']['driver_error_code'] } else { $null }
     $stepReceipt['clipboard'] = $clipBlock
 
     if ($IsPrivateStepDriver) {
@@ -1526,7 +1567,7 @@ function Invoke-OsClipboardStep {
     if ($stepVerdict -cne 'PASS') {
         if ($null -ne $stageRes.parsed_fail_object -and ($stageRes.parsed_fail_object -is [System.Collections.IDictionary]) -and $stageRes.parsed_fail_object.Contains('error_code')) {
             $failCode = $stageRes.parsed_fail_object['error_code']
-            if ($failCode -ceq 'DOCUMENT_CHANGED' -or $failCode -ceq 'UNEXPECTED_URL') {
+            if ($failCode -is [string] -and ($failCode -ceq 'DOCUMENT_CHANGED' -or $failCode -ceq 'UNEXPECTED_URL')) {
                 $stepCaseError = [string]$failCode
                 $stepReceipt['driver_error'] = [string]$failCode
                 $stepReceipt['case_error'] = [string]$failCode

@@ -193,3 +193,21 @@ Trên working tree chứa bản sửa trực tiếp OC16–OC19 của Codex (kh�
   - `guest_qr` **ERROR exit 1**: bước 1 (copy Số tài khoản) PASS — so khớp chính xác, owner thuộc cây Firefox, VietQR seen 1 / abort 1 / escaped 0; bước 2 (copy Nội dung) driver thoát nonzero (`DRIVER_NONZERO_EXIT`, `MISSING_DURING_RUN_SAMPLES`), thông điệp lỗi gốc không được giữ do chuẩn hóa log ⇒ nguyên nhân bước 2 UNKNOWN. Cleanup báo `CLI_SINK_CANARY_DETECTED`: Firefox ghi lỗi CORS của request VietQR bị chặn kèm nguyên URL (mã NH, số TK, số tiền, nội dung, tên chủ TK — dữ liệu fixture tổng hợp) vào console, `playwright-cli` lưu vào `.playwright-cli/console-*.log`. Điều phối viên đã xoá đúng file đó và xác minh vắng mặt, không còn file nào trong sink khớp mẫu.
   - Fingerprint trước/sau r2: 21 bảng / 92 dòng, chỉ khác `auth.refresh_tokens_id_seq` 3→5 (hai lần đăng nhập). File expected riêng tư đã xoá sau lượt chạy.
 - **Kết luận runtime:** Firefox clipboard đo được ở mức hệ điều hành cho Cohost (PASS) và Guest bước 1 (PASS); Guest bước 2 chưa đo được; kênh console của Firefox làm lộ URL VietQR vào sink CLI. Firefox clipboard chưa nghiệm thu đầy đủ; full V2/BH-07/V8 chưa nghiệm thu.
+
+## Codex sửa trực tiếp sau runtime r2
+
+**Codex sửa trực tiếp, không độc lập.** Bản sửa nằm trong working tree trên `90570b1`. Receipt và log r2 được đọc để xác nhận driver bước 2 thoát `1`, có header lỗi và thiếu mẫu trong lúc chạy. Nguyên nhân lỗi driver r2 vẫn `UNKNOWN`.
+
+- Khi driver thoát nonzero, receipt của bước có thêm `driver_error_code` và log chuẩn hóa ghi mã trong `driver_result`. `DRIVER_NONZERO_EXIT` vẫn phân loại kết quả. Harness chỉ nhận thông điệp một dòng trong phần `### Error` khớp chính xác mã cố định của template, ví dụ `GUEST_REF_COPY_BUTTON_NOT_VISIBLE`. Mọi nội dung khác cho `UNLISTED_DRIVER_ERROR`. Receipt và log chuẩn hóa chỉ nhận mã, không ghi thông điệp thô, stack hoặc lỗi Playwright.
+- Route `https://img.vietqr.io/**` trả HTTP 404 cục bộ với body rỗng, `Content-Type: text/plain` và `Access-Control-Allow-Origin: http://127.0.0.1:8088`. Route ở cấp context qua hai bước và đến lúc đóng phiên. Gate vẫn yêu cầu `vietqr_seen_count = route_fulfilled_count`, không có request thoát, pending hoặc lỗi fulfill, và bước 1 phải có ít nhất một lần fulfill. Cả hai bước vẫn đòi thông báo “Không tải được ảnh QR...” cùng hướng dẫn chuyển khoản thủ công. Khi thiếu fallback, driver báo `GUEST_QR_FALLBACK_OR_FEE_UI_MISSING` ở bước 1 hoặc `GUEST_REF_QR_FALLBACK_OR_FEE_UI_MISSING` ở bước 2.
+- Controls bổ sung ca nonzero có mã hợp lệ, thông điệp nối canary và `error_code` kiểu mảng chứa canary. Hai ca canary phải ra `UNLISTED_DRIVER_ERROR` và không để lại canary trong receipt hay log. Các probe Node kiểm timeout nút sao chép nội dung, phản hồi 404, route liên tục qua hai bước, thứ tự sự kiện và `fulfill()`, request thoát/lỗi, và trường hợp UI thiếu fallback. `node --check` và ba probe Node trích từ controls đã chạy exit `0` với mock.
+- Codex chưa chạy PowerShell hoặc Firefox headed thật trên bản sửa. Điều phối viên cần xác nhận trên runtime rằng Firefox hiện đúng fallback, các bộ đếm khớp và console `.playwright-cli/` không chứa canary VietQR. Sink audit canary vẫn là gate bắt buộc. Firefox clipboard, V2, V2b, BH-07 và V8 vẫn chưa nghiệm thu.
+
+Điều phối viên chạy từ thư mục gốc repo. Ghi log mới cho 30 nhóm controls (gồm M1–M15), hai DryRun harness và smoke DryRun.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode cohost_copy
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode guest_qr
+pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1 -DryRun
+```
