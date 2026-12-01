@@ -62,3 +62,10 @@ Baseline DB máy mới sẽ do seed tạo lại; ghi baseline mới (số bảng
 2. Firefox clipboard và `pref_off` nếu chủ dự án cần; sau đó đối chiếu ma trận BH-07 để chọn cổng tiếp theo.
 
 Không tiếp tục process/job ID của máy cũ. Giữ nguyên byte các evidence lịch sử.
+
+## 6. Ghi nhận khi dựng lại trên máy mới (01/12, Claude Code điều phối)
+
+- Sửa `setup_android_local_stack.py`: (1) khi đổi sang đường dẫn tương đối, comment `# run from repo root` bị chèn giữa dòng 3 làm mất khai báo `out`/`private` (`NameError`); (2) script chưa ghi `flutter-local.json` như mục 4 mô tả — đã thêm (`APP_ENV=test`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`). Bản sửa (2) mới kiểm cú pháp; trên máy này file được tạo một lần bằng script tạm từ anon key trong `kong.json`, chưa chạy lại toàn bộ script đã sửa.
+- Cổng 54321 có thể bị stack Supabase CLI `supabase_*_badminton-hub` (restart `unless-stopped`) chiếm: dừng stack đó bằng `docker stop` trước khi dựng `bh07-android-*`.
+- Baseline máy mới sau seed: 21 bảng public / 75 dòng, `auth_refresh_seq` null, sha256 `aabc8a9f169c`. Auth/REST qua Kong với anon key gia hạn (sha12 `fb035c7f0f94`) trả 200; `flutter build web --profile` PASS. Công cụ: Flutter 3.47.6, Docker 29.10.1, Python 3.12.7, Node v24.21.0, PowerShell 7.7.0, `@playwright/cli` 0.1.22 + `firefox-1553`, codex-cli 0.167.2, agy 1.4.12 (có `gemini-4-hydrogen-xhigh`).
+- Analyze 0 issue, 250 Flutter PASS + 1 skip. Ba bộ controls offline pwsh NOT RUN trên máy này (lean-ctx chặn agent chạy `pwsh <script>`).

@@ -1,6 +1,7 @@
 import subprocess,json,os,secrets,time,urllib.request,urllib.error,hashlib,hmac,base64
 from pathlib import Path
-root=Path.cwd()  # run from repo root; out=root/'.build'/'android-local-runtime';out.mkdir(parents=True,exist_ok=True); private=root/'.build'/'android-local-private';private.mkdir(exist_ok=True);private.chmod(0o700)
+root=Path.cwd()  # run from repo root
+out=root/'.build'/'android-local-runtime';out.mkdir(parents=True,exist_ok=True); private=root/'.build'/'android-local-private';private.mkdir(exist_ok=True);private.chmod(0o700)
 def command(args,input=None):
  r=subprocess.run(args,input=input,text=True,capture_output=True,encoding='utf-8')
  if r.returncode: raise RuntimeError('command failed: '+args[0]+' '+r.stderr[:300])
@@ -77,4 +78,5 @@ command(['docker','exec','-i','bh07-android-db','psql','-U','postgres','-v','ON_
 # Install the same UI-specific fixture SQL added by the author.
 src=(root/'scripts/bh07_browser/seed_setup.js').read_text(encoding='utf-8'); ui_sql=src.split('const uiSessionSql = `',1)[1].split('`;',1)[0]
 command(['docker','exec','-i','bh07-android-db','psql','-U','postgres','-v','ON_ERROR_STOP=1'],ui_sql)
+(out/'flutter-local.json').write_text(json.dumps({'APP_ENV':'test','SUPABASE_URL':url,'SUPABASE_ANON_KEY':anon}),encoding='utf-8')
 (out/'stack-ready.txt').write_text('GoTrue v2.197.0; PostgREST v16.4; PostgreSQL17.11; Kong2.8.1; local only.\n')
