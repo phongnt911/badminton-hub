@@ -1,6 +1,6 @@
 # Review độc lập ghi nhận Firefox lifecycle hai pha `pref_off` trên máy mới — 01/12/2026
 
-**Vòng 2 tại `7a77e9e` — Chưa đạt trong phạm vi ghi nhận mục 7–8.** PO1 và PO2 còn mở ở mức P2. Receipt r2/r3 ghi PASS local, exit 0.
+**Vòng 3 tại `a06897e` — Chưa đạt trong phạm vi ghi nhận mục 7–8.** PO1 đã đóng. PO2 còn mở ở mức P2. Receipt r2/r3 ghi PASS local, exit 0.
 
 ## Phạm vi và SHA
 
@@ -70,3 +70,31 @@ Không mở ID mới. Các câu cần thu hẹp đã ghi trong PO1/PO2. Cách m�
 - Chưa đọc pref có hiệu lực trong Firefox, chạy đối chứng Firefox mặc định bị che trên máy mới, đo che giữa các mẫu hoặc xác định trực tiếp PID của cửa sổ che. Chưa xác minh lệnh `Stop-Process` thực sự được gọi ở r3. Các giới hạn NOT RUN còn lại của vòng 1 tiếp tục áp dụng.
 
 **Chưa đạt trong phạm vi ghi nhận mục 7–8 tại `7a77e9e` — còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).**
+
+## Vòng 3 (a06897e)
+
+| Lệnh hoặc phép kiểm tự chạy | Kết quả |
+|---|---|
+| `git status --short --branch`, `git log -4 --oneline`, `git diff --name-status 7a77e9e a06897e`, `git diff 7a77e9e a06897e -- docs/reviews/bh07/machine_handoff_20261201.md` và `git diff --check` cho cùng delta bàn giao | HEAD `a06897e` trên `feat/bh07-completion-local`. Delta bàn giao sửa hai đoạn mục 8. `diff --check` exit 0. |
+| `python -I -c` đọc receipt r2/r3 và đối chiếu hash config, hai precheck, các mẫu observer và hai gate | Cả hai receipt ghi PASS/0, cùng phiên và hai gate PASS/0. r2 có 33/33 mẫu không che. r3 có 33/33 mẫu độ che hình học 1.0, đúng một cửa sổ Firefox đang hiển thị bị một cửa sổ khác che và foreground thuộc cây Firefox. Hai precheck r3 ghi `WINDOW_OCCLUDED`, `passed=false`, `enforced=false`. |
+| `python -I -c` so byte `occluder.json` thô, bản giao và blob từ `git show a06897e:<path>`, băm script và đối chiếu mốc UTC | Ba bản JSON trùng byte, SHA-256 `6d344140a8e4…`. Hash script khớp `6b74de765904…`. Hai cờ còn sống và `stopped_exited` đều `true`. Mốc ghi `started_utc` đi trước đầu receipt 0,877695 s. Mốc kiểm đã thoát đi sau cuối receipt 0,247132 s. |
+| `python -I -c` đối chiếu tóm tắt A/B, receipt C, hash config lưu từ 17/11 và từng observer/result ngày 30/11 | A có 6/6 FAIL với dấu hiệu che trong probe. B có 2/2 PASS. C có 2/2 FAIL với pref `true` và 2/2 PASS với pref `false`, mỗi ca lưu một mẫu `after_open` có độ che hình học 1.0. |
+| `git diff --exit-code 42515fd a06897e` cho các harness, observer và hai thư mục evidence, đọc nhánh precheck, thứ tự verdict, wrapper r3 và callback timer | Delta các file đối chiếu rỗng, exit 0. Code xác nhận điều kiện chặn driver ở `after_open`, khả năng ghi `RUN_INVALID_OCCLUDED` khi phát hiện che trong lượt chạy và điều kiện gọi `Stop-Process`. |
+
+### Trạng thái PO1 và PO2
+
+| ID | Mức | Trạng thái |
+|---|---|---|
+| PO1 | P2 | **Đã đóng.** Mục 8 giữ riêng 6/6 FAIL với tracking mặc định và 2/2 FAIL với pref `true` tường minh. Câu dự kiến `PRECONDITION_FAILED` đã gắn với mẫu `after_open` đầy đủ ghi nhận che. Khi guard phát hiện che sau precheck, `RUN_INVALID_OCCLUDED` là verdict có thể ghi theo code. [Bàn giao](machine_handoff_20261201.md#L87) · [Precheck](../../../scripts/bh07_browser/firefox_headed_guarded_twophase.ps1#L2107) · [Thứ tự verdict](../../../scripts/bh07_browser/firefox_headed_guarded_twophase.ps1#L2703) |
+| PO2 | P2 | **Còn mở.** Câu mở mục 8 đã giới hạn độ che ở 33 thời điểm lấy mẫu. Đoạn dọn occluder đã ghi `stopped_exited=true` theo JSON và mô tả đúng điều kiện gọi `Stop-Process`. Câu tóm tắt “PASS khi Firefox bị che toàn phần theo observer” vẫn thiếu giới hạn thời điểm đã yêu cầu ở vòng 2. Cụm “theo observer” dẫn nguồn quan sát nhưng vẫn có thể được đọc là che xuyên suốt lượt chạy. Ghi rõ trong câu này rằng observer ghi độ che hình học 1.0 tại 33 thời điểm lấy mẫu. [Câu mở và vòng đời](machine_handoff_20261201.md#L84) · [Câu tóm tắt](machine_handoff_20261201.md#L87) · [JSON occluder](machine_newsetup_20261201_evidence/occluder_r3.json) |
+
+### Phát hiện mới
+
+Không có nhận định mới vượt bằng chứng trong phần sửa. Giới hạn cần bổ sung ở câu tóm tắt đã thuộc PO2 từ vòng 2.
+
+### NOT RUN
+
+- Chưa chạy lại Firefox/Playwright, harness, controls, occluder, Docker, HTTP live, SQL, fixture hay Flutter build/analyze/test. Hai verdict PASS là từ receipt của điều phối viên. QA runtime độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa thực hiện.
+- Chưa đọc pref có hiệu lực trong Firefox, chạy đối chứng mặc định khi bị che trên máy mới, đo che giữa các mẫu, xác định trực tiếp PID của cửa sổ che hoặc xác minh `Stop-Process` thực sự được gọi ở r3. Các giới hạn NOT RUN khác của vòng 1 tiếp tục áp dụng.
+
+**Chưa đạt trong phạm vi ghi nhận mục 7–8 tại `a06897e` — còn mở 1 phát hiện (0 P0, 0 P1, 1 P2).**
