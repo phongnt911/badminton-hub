@@ -1,0 +1,92 @@
+# BH-07 Handoff: Firefox Headed Guarded Two-Phase Runner & Offline Controls — 01/12/2026
+
+**Trạng thái `Chờ kiểm chứng`. Codex tự sửa TP1/TP2/TP8/TP10 theo quyết định chủ dự án ngày 01/12 sau vòng AGY 2/2. Đây KHÔNG phải review độc lập.** Kết quả offline PASS của AGY ở mục 4 thuộc bản trước sửa. [Review R3 và ghi chú Codex](firefox_headed_twophase_review_r3_20261201.md)
+
+Tài liệu bàn giao phần mở rộng harness guarded hai pha trên cùng document (`prepare_offline` → cổng DB `offline` → driver pha 2 tổng hợp gắn `document_time_origin` → cổng DB `completed`) cho Firefox headed, kế thừa bối cảnh [báo cáo pha 1](firefox_lifecycle_p1_runtime_20261201.md). Nhánh: `feat/bh07-completion-local`, base: `dba7908`, chưa commit.
+
+Không chỉnh sửa `app`, `backend`, `schema`, các gói bằng chứng cũ, [AGENTS.md](../../../AGENTS.md), [web_lifecycle_scenario.js](../../../scripts/bh07_browser/web_lifecycle_scenario.js), [lifecycle_fixture.py](web_lifecycle_copy_20261113_evidence/lifecycle_fixture.py), [firefox_headed_common.ps1](../../../scripts/bh07_browser/firefox_headed_common.ps1), [firefox_headed_guarded_run.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_run.ps1), [firefox_headed_guarded_controls.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_controls.ps1), [firefox_native_window_observer.ps1](../../../scripts/bh07_browser/firefox_native_window_observer.ps1), [firefox_native_repro.ps1](../../../scripts/bh07_browser/firefox_native_repro.ps1), hay [firefox_native_controls.ps1](../../../scripts/bh07_browser/firefox_native_controls.ps1).
+
+## 1. Thành phần bàn giao và SHA256 bytes
+
+### File mới
+1. [firefox_headed_guarded_twophase.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_twophase.ps1) — SHA-256 `059e75d57a3e6a7288c53741bd1a8509c329c47a07653738b7022fc8a0e1dc76` (ASCII 7-bit).
+   - Wrapper chạy hai pha `prepare_offline` và `retry_online` cùng phiên Firefox headed. Cổng DB dùng cwd riêng cho invocation. Bản composite pha 2 được khóa tới sau khi CLI thoát, và mẫu observer quyết định được lấy sau các bước kiểm file.
+   - Dot-source [firefox_headed_common.ps1](../../../scripts/bh07_browser/firefox_headed_common.ps1) và nạp qua AST 12 helper đã review từ [firefox_headed_guarded_run.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_run.ps1) (`Import-GuardedRunHelpers`), giữ nguyên toàn bộ file gốc để không hồi quy controls cũ.
+2. [firefox_headed_twophase_controls.ps1](../../../scripts/bh07_browser/firefox_headed_twophase_controls.ps1) — SHA-256 `cf16b648541fcf93a895be6fc53523d924810e1457969e93f41c0f78eba4f92c` (ASCII 7-bit).
+   - Bộ **16** offline controls dùng PowerShell 7 và Node trong `.build/bh07-firefox-twophase-controls-<12hex>`. Các ca cập nhật dùng fixture giả, kiểm quyền chia sẻ file trên Windows và chạy JS composite với page giả lập.
+3. [firefox_headed_twophase_handoff_20261201.md](firefox_headed_twophase_handoff_20261201.md)
+   - Tài liệu bàn giao này.
+
+### File tái dùng giữ nguyên byte
+- [firefox_headed_common.ps1](../../../scripts/bh07_browser/firefox_headed_common.ps1) — SHA256: `ba38388b21eae72e4e8894ba5c8142fefe66b8553f2c131ad99c704abf91d6a1`
+- [firefox_headed_guarded_run.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_run.ps1) — SHA256: `5717dfad691f53000eab1ece06483295ea307fd90f1f45803d80c8c2b822fdc8`
+- [firefox_headed_guarded_controls.ps1](../../../scripts/bh07_browser/firefox_headed_guarded_controls.ps1) — SHA256: `372a26a6c73cbad9f5508cc2e27b288ae9fd58ad2133525869965ba2b65cb621`
+- [firefox_native_window_observer.ps1](../../../scripts/bh07_browser/firefox_native_window_observer.ps1) — SHA256: `88e7c1721fdcf2e1de947daba71c4c05301e068695e7199e6b76e669aabaad2d`
+- [firefox_native_repro.ps1](../../../scripts/bh07_browser/firefox_native_repro.ps1) — SHA256: `655e08da476df5691638f887a372dede265e2f83e10ac37d24a314562835ba28`
+
+## 2. Thiết kế hiện hành của `firefox_headed_guarded_twophase.ps1`
+
+- **Tham số & ràng buộc đầu vào (lỗi trả 1 dòng JSON trên stdout, không raw stderr):**
+  - `-FixtureLabel`: bắt buộc (`''` mặc định), chỉ chấp nhận khớp chính xác (`-cmatch`) `\Afirefox(-r[123])?\z` (`GUARD_MISSING_FIXTURE_LABEL` / `GUARD_INVALID_FIXTURE_LABEL`; từ chối `edge*`, viết hoa, rỗng, `-r4`).
+  - `-Mode`: bắt buộc (`''` mặc định), chỉ chấp nhận (`-ceq`) `precondition` hoặc `pref_off` (`GUARD_MISSING_MODE` / `GUARD_INVALID_MODE`).
+  - `-Label`: mặc định `guarded-twophase`, kiểm qua `Test-GuardedLabel` (`\A[a-z0-9-]{1,40}\z`).
+  - `-OutDir`: mặc định `.build/bh07-firefox-headed-guarded-twophase`, kiểm qua `Test-OutDirSafeAndCreateUniqueRunDir` (trong `.build/`, chặn metacharacter `.cmd` và reparse point) trước bước kiểm tra fixture để phản hồi đúng `GUARD_INVALID_OUT_DIR` ngay cả khi `-DryRun`.
+  - `-Driver` và cờ lạ bị từ chối thành `GUARD_UNEXPECTED_ARGS` (khai báo tường minh `[string]$Driver = ''` để tránh PowerShell gắn nhầm tiền tố `-Driver` vào `-DriverTimeoutSeconds`).
+  - Timeouts/lấy mẫu có trần: `-SampleIntervalMs` (`200..5000`, mặc định `500`), `-MaxSamples` (`1..1200`, mặc định `360`), `-MaxWindows` (`1..64`, mặc định `32`), `-OpenTimeoutSeconds` (`10..300`, mặc định `60`), `-DriverTimeoutSeconds` (`10..600`, mặc định `180`), `-GateTimeoutSeconds` (`5..120`, mặc định `30`), `-CloseTimeoutSeconds` (`5..120`, mặc định `30`), `-ObserverTimeoutMs` (`200..10000`, mặc định `2000`), `-ProcessQueryTimeoutMs` (`200..15000`, mặc định `5000`), kèm `-DryRun`.
+  - Kiểm canonical + non-reparse + Win32 single-link (`GetFileInformationByHandle` `NumberOfLinks == 1` qua `Assert-FileSafeSingleLink`) cho observer script, `lifecycle_fixture.py`, template `web_lifecycle_scenario.js` (đọc sẵn buffer `$tplBytesPinned`), `.build/web-lifecycle-20261113`, `-prepare.js`, và các file fixture hiện hữu (`-ownership.json`, `-seed.json`). Từ chối mọi output pha cũ tồn tại sẵn (`-prepare.log`, `-retry.js`, `-offline-db.json`, `-retry.log`, `-completed-db.json`) bằng `GUARD_STALE_PHASE_OUTPUTS`, và giữ khóa độc quyền `.<FixtureLabel>.twophase.lock` (`DeleteOnClose`) trong lần chạy thật.
+- **Luồng 1 phiên Playwright duy nhất (`open` → pha 1 → cổng `offline` cô lập → kiểm một-buffer + sinh composite pha 2 → precondition pha 2 ngay sát trước `run-code` → pha 2 → cổng `completed` cô lập → `finally close`):**
+  1. `open` dùng đúng `sessionName = "bh07-ff2p-<12hex>-<prec|poff>"` và config chuẩn hóa của mode (`Get-GuardedModeConfigSpec` + `Test-StrictGuardedConfig`), tìm cây PID Firefox sở hữu qua `Select-PlaywrightFirefoxPids`.
+  2. Chạy observer `after_open` cho pha 1; ở mode `precondition`, chặn ngay với `PRECONDITION_FAILED` (exit `3`) nếu schema lỗi hoặc cửa sổ bị che/mất foreground; ở mode `pref_off`, chỉ đánh dấu schema observer lỗi (`OBSERVER_SCHEMA_INVALID`, exit `1`) và cho phép tiếp tục thu mẫu ngay cả khi bị che/mất foreground đúng sai lệch đã khai báo.
+  3. Chạy pha 1 qua `Invoke-GuardedRunCodeStage` (lấy mẫu nền `during_probe`, `Update-TrackedFirefoxPids`, kiểm `Assert-FileSafeSingleLink` + SHA-256 trước khi chạy `run-code`, kiểm deadline `ExitTime -gt $driverDeadline`, xử lý `boundary_or_post_exit_samples`, `after_probe`, chuẩn hóa log pha 1, phân loại qua `ConvertFrom-GuardedRunCodeOutput` & `Test-GuardedDriverOutcome`).
+  4. Nếu pha 1 đạt `PASS`: kiểm chặt output pha 1 bằng `Test-Phase1PreparePayload` (`ok === true`, `phase` nếu có phải là `'prepare_offline'`, `document_time_origin` dương hữu hạn, `FIRST_COMPLETE_PAYLOAD` đúng 3 key `p_session_id`/`p_expected_version === 2`/`p_request_id`). Ghi **1 dòng JSON tối thiểu** vào `.build/web-lifecycle-20261113/<FixtureLabel>-prepare.log` qua `Write-HandoffFileExclusiveNoAlias` (`CreateNew` file tạm → kiểm single-link → `File.Move(..., $false)` không ghi đè target/hardlink).
+  5. Chuẩn bị thư mục làm việc cô lập theo lượt chạy `$gateWorkDirFull = <runSubDirFull>/<runId>-gate-ws` (tạo bản sao sạch `web_lifecycle_scenario.js`, `-prepare.log`, `-ownership.json` đã kiểm single-link + SHA-256). Chạy `python -I <abs_lifecycle_fixture.py> offline <FixtureLabel>` với **`WorkDir = $gateWorkDirFull`** trong khi giữ `[FileStream]` `FileShare.Read` khóa đọc kernel trên `<gateLcDir>/<FixtureLabel>-prepare.log` để không tiến trình ngoài nào ghi/sửa/xóa file này trong lúc Python đang đọc. Kiểm deadline hậu-wait `ExitTime -le $gateDeadline` và JSON cổng qua `Test-GuardedGateOutcome` (bắt buộc `charges == [100000, 100000]`).
+  6. Sau cổng `offline`: xác minh lại single-link + SHA-256 cả bản `prepare.log` trong `$gateLcDir` lẫn bản chia sẻ (`PHASE1_PREPARE_LOG_TAMPERED` nếu sai); dùng `Read-VerifiedRetryDriverBuffer` đọc `$gateLcDir/<FixtureLabel>-retry.js` **một lần duy nhất** vào buffer byte in-memory, đối chiếu template `web_lifecycle_scenario.js` sau thế `p_session_id` / `PHASE = 'retry_online'` / `FIRST_COMPLETE_PAYLOAD` và `ownership.json`, tính `$phase2DriverShaAfterGate` trên chính buffer đó (không đọc lại đĩa). Sau đó công bố an toàn từ `$gateLcDir` về `.build/web-lifecycle-20261113` qua `Write-HandoffFileExclusiveNoAlias` (`-retry.js`, `-offline-db.json`) và `Replace-SafeExistingHandoffFile` (`-ownership.json`, kiểm single-link + pre-hash trước khi move thay thế mục từ điển — chặn ngay nếu phát hiện NTFS hardlink/alias sau preflight mà không ghi xuyên decoy).
+  7. `New-CompositePhase2DriverText` nhúng nguyên văn retry đã xác minh rồi sinh buffer UTF-8. `Write-HandoffFileExclusiveNoAlias` băm và ghi mới chính buffer đó vào `$runSubDirFull/<runId>-phase2-composite.js`. Composite đối chiếu origin và `performance.timeOrigin` trước retry, trước và sau hai click ghi, rồi đối chiếu kết quả với mốc pha 1.
+  8. Sau mẫu `after_open` đầu tiên của pha 2, harness kiểm SHA composite, SHA retry nhúng và SHA `-retry.js` chia sẻ. Stage mở composite với `FileShare.Read`, kiểm single-link, đặt read-only và kiểm SHA trước khi lấy lại mẫu `after_open` ngay trước launcher. Mẫu cuối quyết định `PHASE2_PRECONDITION_FAILED` trong `precondition` hoặc `PHASE2_OBSERVER_SCHEMA_INVALID` nếu schema lỗi trong `pref_off`.
+  9. Chạy pha 2 `--filename=<runSubDirRel>/<runId>-phase2-composite.js` trong cùng session. Kiểm lại SHA sau CLI exit khi handle còn mở. SHA lệch trả `DRIVER_TAMPERED_MID_RUN`. `DOCUMENT_CHANGED` cho `FAIL / PHASE2_DOCUMENT_CHANGED / exit 2` khi thu thập hợp lệ. Phase 2 phải `PASS` và payload retry hợp lệ mới được ghi `-retry.log` và chạy gate `completed` với cả hai log đang giữ `FileShare.Read`. Sau gate, harness kiểm hash một lần nữa trước khi công bố `-completed-db.json` và ownership.
+  10. `finally` luôn ưu tiên chạy `close` khi đã thử `open`, giải phóng `lockStream` ở cuối `finally`, không dùng `Stop-Process`/`taskkill`/`Terminate(`.
+- **Chuẩn hóa receipt & chống rò rỉ dữ liệu thô:**
+  - `gates.offline` và `gates.completed` ghi `resolution_root = 'repo_root'` cho `gate_argv[2]` và `gate_work_dir`. Giải cả hai đường dẫn từ checkout root, rồi truyền script tuyệt đối với cwd cô lập khi chạy lại lệnh.
+  - `handoff.phase2_click_limit` ghi rằng nếu document đổi trong lúc click, kiểm tra sau click có thể thấy lỗi sau khi POST chạm fixture sở hữu. Phép đo chỉ chạy trên fixture sở hữu. Verdict `FAIL` trong ca đó vẫn có thể đi kèm mutation của fixture. Harness dừng trước retry handoff và gate `completed`.
+  - Receipt (`guarded-receipt.json`) ghi rõ `planned_same_session = true`, `both_phases_attempted`, `same_session_for_phases`, `gate_work_dir`, `phases.phase1`, `phases.phase2`, `gates.offline`/`gates.completed` (`gate_work_dir`, `stdout_normalized` 16 trường scalar), và `handoff` (`prepare_log_sha256`, `retry_log_sha256`, `phase2_template_verified`, `phase2_composite_driver_path`, `phase2_composite_driver_sha256`, `phase2_driver_sha256_after_gate`, `phase2_driver_sha256_pre_run`, `session_id_sha256_12`, `request_id_sha256_12`, `first_payload_sha256_12`, `document_time_origin_same`).
+  - Không ghi payload thô, `p_request_id` thô, `p_session_id` thô hay raw CLI/gate stdout vào log đĩa chuẩn hóa, receipt hay stdout.
+
+## 3. Lịch sử R0 và R1
+
+- **R0:** RED `9/9 FAIL` (`twophase_controls` `3fb896...`) → GREEN `9/9 PASS` (`twophase` `cee16f...`). Review R1 ([firefox_headed_twophase_review_r1_20261201.md](firefox_headed_twophase_review_r1_20261201.md)): **Chưa đạt** (`TP1–TP7`).
+- **Vòng sửa 1/2:** RED `15/15 FAIL` (`9b4ceb...` trên `cee16f...`) → GREEN `15/15 PASS` (`twophase` `f64d3369...`, `twophase_controls` `f388fd8b...`), `guarded_controls` `23/23 PASS`, `native_controls` `16/16 PASS`.
+- **Review R2 ([firefox_headed_twophase_review_r2_20261201.md](firefox_headed_twophase_review_r2_20261201.md)):** Đóng TP3, TP5, TP6, TP7; **Chưa đạt** với TP1, TP2, TP4, TP8 (P1) và TP9 (P2).
+
+## 4. Lịch sử sửa AGY vòng 2/2 (TP1, TP2, TP4, TP8, TP9 theo review R2)
+
+- **TP1 (P1):** Bỏ bước CLI `doccheck` tách rời; sinh driver pha 2 tổng hợp `New-CompositePhase2DriverText` trong `$runSubDirFull` kiểm `performance.timeOrigin` + `window.location.origin` ở **cả** phần mở đầu trước khi gọi `innerRetry` lẫn trước `.click()` của nút `'Kết thúc buổi chơi'` và `'Đồng ý'`, trả `{ok:false,status:"FAIL",error_code:"DOCUMENT_CHANGED"}` không gọi tiếp với 0 confirm/POST, và kiểm cuối đầu ra. Harness map `error_code === 'DOCUMENT_CHANGED'` thành `FAIL` / `PHASE2_DOCUMENT_CHANGED`.
+- **TP2 (P1):** Hợp nhất đọc + kiểm template + băm SHA-256 vào **một buffer duy nhất** qua `Read-VerifiedRetryDriverBuffer` (xác nhận AST chỉ 1 lần `ReadAllBytes` trên `-retry.js`); giữ khóa đọc kernel `[FileStream]` `FileShare.Read` trên `prepare.log` và `retry.log` trong suốt lúc cổng Python chạy để chặn mọi ghi/sửa song song trong lúc gate đọc; nhúng đúng buffer đã băm vào driver tổng hợp và kiểm lại trước `run-code` qua `Assert-CompositePhase2DriverBeforeRun` (`Get-EmbeddedRetryBytesFromCompositeText` + `DRIVER_TAMPERED_MID_RUN`).
+- **TP4 (P1):** Cô lập toàn bộ thực thi `python -I ... lifecycle_fixture.py` vào `$gateWorkDirFull` riêng cho mỗi invocation (`-GateWorkDir $gateWorkDirFull` trên `WorkDir` của tiến trình con), nên Python không mở/ghi trực tiếp các path chia sẻ trong `.build/web-lifecycle-20261113`; công bố có điều kiện kết quả về `.build/web-lifecycle-20261113` bằng `Write-HandoffFileExclusiveNoAlias` (`-offline-db.json`, `-retry.js`, `-retry.log`, `-completed-db.json`) và `Replace-SafeExistingHandoffFile` (`-ownership.json`), chặn mọi alias NTFS hardlink xuất hiện sau preflight cho cả `offline` và `completed` mà giữ nguyên 100% file đích của decoy.
+- **TP8 (P1):** Vì đã bỏ bước CLI `doccheck` tách rời, `after_open` precondition (`phase2`) được lấy mới ngay sát trước `Invoke-GuardedRunCodeStage` pha 2; mất foreground hoặc bị che ngay trước pha 2 dừng ngay với `PHASE2_PRECONDITION_FAILED` (exit `3`, 0 lần gọi `run-code` pha 2).
+- **TP9 (P2):** Gỡ bỏ hoàn toàn việc đọc/liệt kê `.build/web-lifecycle-20261113` thật của repo khỏi `firefox_headed_twophase_controls.ps1`; xác minh AST không tham chiếu thư mục fixture thật và kiểm cô lập trong `$scratchDir` riêng.
+
+### Kết quả RED thật (vòng 2/2, controls R2 trên bản R1 chưa sửa `f64d3369...`)
+- Lệnh: `pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_twophase_controls.ps1` (`twophase_controls` SHA256 lúc RED: `6d7977657299b132380b9f2459f45808214b449f90aaa441dbc031ea699fc261`)
+- Exit code: `1`, **16/16 FAIL** (`DryRun plans composite phase2 driver inside run_sub_dir` và 15 lỗi thiếu helper `Replace-SafeExistingHandoffFile`).
+- Lần chạy trung gian sau sửa `twophase.ps1` (`73310daa...`): `15/16 PASS` (`twophase_tp8...` lỗi tên chuỗi `'phase2:after_open'` thay vì `'obs:phase2:after_open'`), sau đó bổ sung khóa `FileShare.Read` gate + bọc `'Kết thúc buổi chơi'` + case B2 `tp4 during-gate` và sửa `twophase_tp8`.
+
+### Kết quả GREEN sau bản sửa cuối (vòng 2/2)
+1. `pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_twophase_controls.ps1`
+   - Exit code: `0`, **16/16 PASS, 0 FAIL** (`twophase` SHA256 `cd11110556fbce15c72d4f3f455a24e8b36ff70c83c0dc888b63b4de63b5d872`, `twophase_controls` SHA256 `cdaf386a9d89ba25a7ad4e5ae7dce3478e96b74f7070c07e98ea241f4b93a797`, gồm **19** mutant đơn dòng).
+2. `pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_guarded_controls.ps1`
+   - Exit code: `0`, **23/23 PASS, 0 FAIL**.
+3. `pwsh -NoProfile -File scripts/bh07_browser/firefox_native_controls.ps1`
+   - Exit code: `0`, **16/16 PASS, 0 FAIL**.
+
+## 5. Phần `NOT RUN` và giới hạn
+
+- **Browser runtime, `playwright-cli` thật, `web_lifecycle_scenario.js` runtime, `python -I lifecycle_fixture.py` thật, Docker, DB local/staging: `NOT RUN`** trong vòng kiểm offline này.
+- **Flutter analyze / Flutter test / Python tests:** `NOT RUN` (không thay đổi product/app/backend/schema).
+- **Giới hạn offline controls:** toàn bộ ca chạy 2 pha dùng launcher/process/observer/gate giả lập (`InjectedCliRunner`, `InjectedStartRunCodeProcess`, `InjectedProcessSnapshot`, `New-MockObserverSample`, `InjectedGateRunner`, `InjectedStartGateProcess`, `InjectedGatePoll`); kiểm tra hardlink dùng NTFS `New-Item -ItemType HardLink` thật trong thư mục `.build` test cô lập; junction test dùng `New-Item -ItemType Junction` trong thư mục `.build` test cô lập; kiểm tra JS composite thực thi DOM thật trên trình duyệt giữ `NOT RUN`.
+- Toàn bộ V2, V2b, BH-07 và V8 giữ nguyên trạng thái chưa nghiệm thu; không merge `main`, không deploy, không pilot, không BH-08.
+
+## 6. Kiểm chứng Codex tự sửa ngày 01/12
+
+- Windows PowerShell 5.1 parse 8 script với 0 lỗi AST và `node --check` template exit 0. Probe Node chạy composite sinh từ nhánh retry thật cho một confirm và một POST giả lập đúng payload fixture ở cả hai ca. Cùng document trả `ok:true`. Đổi document trong xác nhận trả `FAIL / DOCUMENT_CHANGED`. Bỏ riêng kiểm tra sau click làm probe đỏ vì retry chỉ còn ném lỗi continuity cuối.
+- Probe stage PowerShell 5.1 với launcher/observer giả lập kiểm chế độ read-only, handle chặn mở độc quyền, hai ca mất foreground/bị che sau SHA, `pref_off` theo khai báo và lệch SHA sau CLI exit 0. Bỏ riêng dòng đặt read-only, mở khóa đọc, lấy mẫu lại hoặc kiểm SHA hậu CLI làm đối chứng tương ứng đỏ. Node đọc được tệp thử trong lúc khóa thực mở và Windows từ chối mở ghi. Probe gate giải fixture và cwd từ checkout root, khớp argv và cwd của launcher giả lập ở cả hai action. Bỏ riêng trường `resolution_root` làm mất hợp đồng phân giải.
+- **NOT RUN** suite PowerShell 7 sau sửa. Sandbox trả `Access is denied` khi khởi chạy `pwsh.exe`. Lệnh dành cho điều phối viên là `pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_twophase_controls.ps1`. Firefox headed hai pha, Playwright CLI thật, Python fixture, Docker và DB vẫn `NOT RUN`.
