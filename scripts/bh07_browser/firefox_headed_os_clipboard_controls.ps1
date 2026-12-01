@@ -155,7 +155,7 @@ function Import-OsClipboardAllFunctions {
     Set-Item -Path Function:\script:Write-GuardedNormalizedDriverLogBase -Value (Get-Command 'Write-GuardedNormalizedDriverLog').ScriptBlock -Force
     Import-ScriptFunctionsFromAst -ScriptPath $twophasePath -FunctionNames @(
         'Initialize-SingleLinkCheckType', 'Get-WindowsFileLinkCount', 'Assert-FileSafeSingleLink',
-        'Write-HandoffFileExclusiveNoAlias', 'Resolve-GuardedNonReparseLeafFile',
+        'Resolve-GuardedNonReparseLeafFile',
         'Test-PositiveFiniteNumber', 'Invoke-GuardedRunCodeStage', 'New-UnrunPhaseReceipt'
     )
     Import-ScriptFunctionsFromAst -ScriptPath $osClipPath -FunctionNames @(
@@ -164,7 +164,7 @@ function Import-OsClipboardAllFunctions {
         'Read-ExpectedReceiverConfig', 'Read-ClipOpsSnapshot', 'New-OsClipboardStepDriverBytes',
         'Test-CohostClipboardOracle', 'Test-GuestClipboardOracle',
         'New-SanitizedVietqrReceiptBlock', 'Test-OsClipboardDriverPayload', 'New-UnrunClipboardBlock',
-        'New-UnrunOsClipboardStepReceipt', 'Remove-VerifiedPrivateRunArtifacts',
+        'New-UnrunOsClipboardStepReceipt', 'Write-PrivateOsClipboardDriver', 'Remove-VerifiedPrivateRunArtifacts',
         'Get-PlaywrightCliSinkInventory', 'Complete-PlaywrightCliSinkAudit',
         'Invoke-OsClipboardAtomicClear', 'Invoke-OsClipboardStep', 'Invoke-OsClipboardRun'
     )
@@ -499,7 +499,7 @@ public sealed class Bh07Oc1SimWin32 : Bh07OsClipboard.IClipboardWin32Api {
     public bool FailZeroGlobalSize = false;
     public bool OmitNulTerminator = false;
     public bool FailClear = false;
-    public int FailSetDataWithErr = 0;
+    public int FailSetDataWithErr = -1;
     public int ClobberLastErrorAfterSetFail = -1;
     public byte[] CustomRawBytes = null;
     public int OpenCalls = 0;
@@ -557,8 +557,8 @@ public sealed class Bh07Oc1SimWin32 : Bh07OsClipboard.IClipboardWin32Api {
     public bool SetUnicodeTextBytes(byte[] utf16WithNul, out int win32Error) {
         win32Error = 0;
         Trace.Add("SetClipboardData");
-        if (CurrentOwner == System.IntPtr.Zero || FailSetDataWithErr != 0) {
-            win32Error = (FailSetDataWithErr != 0) ? FailSetDataWithErr : 1418;
+        if (CurrentOwner == System.IntPtr.Zero || FailSetDataWithErr >= 0) {
+            win32Error = (FailSetDataWithErr >= 0) ? FailSetDataWithErr : 1418;
             if (ClobberLastErrorAfterSetFail >= 0) {
                 GetLastErrorCode = (uint)ClobberLastErrorAfterSetFail;
             } else {
@@ -840,7 +840,22 @@ try {
         $resCh = Invoke-OsClipboardRun `
             -RepoRoot $wsCh.Root -Mode 'cohost_copy' -Label 'clean-ch' -OutDir '.build/out' `
             -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 800 -ClipboardPollIntervalMs 50 -DryRun:$false `
-            -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stCh.Opened = $true; $stCh.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stCh.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stCh.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) `
+            -InjectedCliRunner ({
+                param($A, $Ar, $W, $T, $S, $Tr)
+                if ($A -eq 'open') {
+                    $stCh.Opened = $true
+                    $stCh.SpawnedAtUtc = [datetime]::UtcNow
+                    & $Tr 999 $stCh.SpawnedAtUtc
+                } elseif ($A -eq 'close') {
+                    $stCh.Opened = $false
+                    if ($clipCh.State.OwnerPid -eq 7001) {
+                        # Win32 may keep rendered data after Firefox's owner window is destroyed.
+                        $clipCh.State.OwnerPid = 0
+                        $clipCh.State.OwnerHwnd = '0x00000000'
+                    }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true }
+            }) `
             -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipCh -Text $chText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
             -InjectedProcessSnapshot ({ param([bool]$D, [hashtable]$S) if (-not $S.Opened) { return @() }; return @([pscustomobject]@{ ProcessId = 999; ParentProcessId = 1; Name = 'cmd.exe'; ExecutablePath = 'C:\Windows\System32\cmd.exe'; CreationTimeUtc = $S.SpawnedAtUtc }, [pscustomobject]@{ ProcessId = 7001; ParentProcessId = 999; Name = 'firefox.exe'; ExecutablePath = (Join-Path $S.ExpectedCache 'firefox-1553\firefox\firefox.exe'); CreationTimeUtc = $S.SpawnedAtUtc }) }) `
             -InjectedSnapshotState $stCh `
@@ -854,6 +869,7 @@ try {
         Assert-Equal $resCh.Receipt['steps']['step1']['clipboard']['counts_matched'] $true "cohost counts_matched=true"
         Assert-Equal $resCh.Receipt['steps']['step1']['clipboard']['private_finance_absent'] $true "cohost private_finance_absent=true"
         Assert-Equal $resCh.Receipt['steps']['step1']['clipboard']['sequence_delta'] 1UL "cohost sequence_delta=1"
+        Assert-Equal $resCh.Receipt['clipboard_pre_close_action'] 'cleared_and_verified' "cohost clears clipboard while Firefox still owns it"
         Assert-Equal $resCh.Receipt['clipboard_cleared_verified'] $true "cohost clipboard cleared verified"
         Assert-Equal $clipCh.State.Text $null "cohost clipboard ended null"
 
@@ -1230,7 +1246,13 @@ function makeMockPage({ url, timeOrigin, onClick }) {
   const page = {
     url() { return url; },
     context() { return ctx; },
-    async goto() { gotoCount++; throw new Error('goto must not be called in guest_copy_reference'); },
+    async goto(target) {
+      assert.equal(target, 'about:blank');
+      assert.equal(copyClicks, 1, 'keep the same document through copy');
+      assert.equal(snackShown, true);
+      gotoCount++;
+      url = target;
+    },
     async route() {},
     async unroute() {},
     on() {},
@@ -1260,7 +1282,7 @@ assert.equal(rOk.ok, true);
 assert.equal(rOk.step, 'guest_copy_reference');
 assert.equal(rOk.copy_clicked, true);
 assert.equal(rOk.document_time_origin, 1764527890123.5);
-assert.equal(pOk.stats().gotoCount, 0);
+assert.equal(pOk.stats().gotoCount, 1);
 assert.equal(pOk.stats().copyClicks, 1);
 assert.equal(pOk.stats().submitClicks, 0);
 
@@ -1269,12 +1291,14 @@ const rDoc = await fn(pDoc);
 assert.equal(rDoc.ok, false);
 assert.equal(rDoc.error_code, 'DOCUMENT_CHANGED');
 assert.equal(pDoc.stats().copyClicks, 0);
+assert.equal(pDoc.stats().gotoCount, 0);
 
 const pUrl = makeMockPage({ url: 'http://127.0.0.1:8088/#/sessions/99999999-0000-4000-8000-000000000000', timeOrigin: 1764527890123.5 });
 const rUrl = await fn(pUrl);
 assert.equal(rUrl.ok, false);
 assert.equal(rUrl.error_code, 'UNEXPECTED_URL');
 assert.equal(pUrl.stats().copyClicks, 0);
+assert.equal(pUrl.stats().gotoCount, 0);
 console.log('NODE_STEP2_PROBE_OK');
 '@
         [System.IO.File]::WriteAllText($nodeProbePath, $nodeProbeCode, [System.Text.UTF8Encoding]::new($false))
@@ -1703,20 +1727,22 @@ if ($simOk.CurrentOwner -ne $hwndOk) { throw 'CurrentOwner mismatch' }
 if ($simOk.StoredText -cne 'bh07-clip-sentinel-test') { throw 'StoredText mismatch' }
 if ($resSet.SequenceAfter -lt 102UL) { throw "SeqAfter=$($resSet.SequenceAfter)" }
 
-# Case 2b (OC1): SetClipboardData fails with Win32 error 1418 and cleanup (GlobalFree) clobbers LastError=6 -> must preserve 1418!
-$simClob = [Bh07Oc1SimWin32]::new()
-$hwndClob = $simClob.CreateMessageOwnerWindow()
-$simClob.FailSetDataWithErr = 1418
-$simClob.ClobberLastErrorAfterSetFail = 6
-$modClob = $false
-$caughtClob = $null
-try {
-    $null = [Bh07OsClipboard.Win32Clipboard]::SetTextWithApi($simClob, $hwndClob, 'sentinel', [ref]$modClob)
-} catch {
-    $caughtClob = $_.Exception.InnerException
+# Preserve the captured native code even when the failed operation supplies no extended error.
+foreach ($setError in @(1418, 0)) {
+    $simClob = [Bh07Oc1SimWin32]::new()
+    $hwndClob = $simClob.CreateMessageOwnerWindow()
+    $simClob.FailSetDataWithErr = $setError
+    $simClob.ClobberLastErrorAfterSetFail = 6
+    $modClob = $false
+    $caughtClob = $null
+    try {
+        $null = [Bh07OsClipboard.Win32Clipboard]::SetTextWithApi($simClob, $hwndClob, 'sentinel', [ref]$modClob)
+    } catch {
+        $caughtClob = $_.Exception.InnerException
+    }
+    if ($caughtClob -isnot [System.ComponentModel.Win32Exception]) { throw 'Expected Win32Exception on SetClipboardData fail' }
+    if ($caughtClob.NativeErrorCode -ne $setError) { throw "Expected native code $setError, got $($caughtClob.NativeErrorCode)" }
 }
-if ($null -eq $caughtClob -or $caughtClob -isnot [System.ComponentModel.Win32Exception]) { throw 'Expected Win32Exception on SetClipboardData fail' }
-if ($caughtClob.NativeErrorCode -ne 1418) { throw "Expected Win32 NativeErrorCode=1418 preserved over clobber 6, got $($caughtClob.NativeErrorCode)" }
 Write-Output 'OC1_WIN32_SEAM_PASS'
 '@
         $oc1Probe = Invoke-Win32SeamChildProbe -HarnessPath $osClipPath -ScratchDir $scratchDir -Tag 'oc1' -PowerShellProbeBody $oc1ChildBody
@@ -1946,7 +1972,7 @@ Write-Output 'OC1_WIN32_SEAM_PASS'
         Assert-True ($clipPart.State.ClearCalls -ge 1) "OC3 partial SetText cleans clipboard"
         $closeIdxP = $eventsPart.IndexOf('cli_close')
         $clearIdxP = $eventsPart.IndexOf('Clear')
-        Assert-True ($closeIdxP -ge 0 -and $clearIdxP -gt $closeIdxP) "OC3 close runs strictly BEFORE Clear ($($eventsPart -join ','))"
+        Assert-True ($clearIdxP -ge 0 -and $clearIdxP -lt $closeIdxP -and $eventsPart.LastIndexOf('Clear') -gt $closeIdxP) "OC3 clears before owner can disappear and rechecks after close"
 
         # Case B: Delayed browser write during close gets wiped because Clear runs AFTER close
         $wsLate = New-MockOsClipWorkspace -Name 'ws-oc3-late-write'
@@ -1977,7 +2003,7 @@ Write-Output 'OC1_WIN32_SEAM_PASS'
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
             -InjectedClipboardOps $clipLate.Ops
         Assert-Equal $clipLate.State.Text $null "OC3 late browser write during close is cleared after close"
-        Assert-True ($eventsLate.IndexOf('Clear') -gt $eventsLate.IndexOf('cli_close')) "OC3 Clear runs AFTER cli_close"
+        Assert-True ($eventsLate.LastIndexOf('Clear') -gt $eventsLate.IndexOf('cli_close')) "OC3 Clear runs AFTER cli_close"
 
         # Case C: Non-text leftover format (FormatCount=1, Text=null) fails cleanup as CLIPBOARD_CLEAR_NOT_EMPTY exit 1
         $wsFmt = New-MockOsClipWorkspace -Name 'ws-oc3-nontext'
@@ -2092,7 +2118,7 @@ Write-Output 'OC3_SINGLE_OPEN_CLEAR_PASS'
             -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) `
             -InjectedClipboardOps $clipUnk.Ops
         Assert-Equal $resUnk.ExitCode 1 "OC3 unknown owner before Clear exits 1 ERROR"
-        Assert-Equal $clipUnk.State.ClearCalls 0 "OC3 unknown owner non-empty clipboard must not be cleared (ClearCalls=0)"
+        Assert-Equal $clipUnk.State.ClearCalls 1 "OC3 clears known Firefox data before close and preserves the unknown post-close write"
         Assert-Equal $clipUnk.State.Text 'UNKNOWN_KEEP' "OC3 unknown owner preserves existing clipboard content"
     }
 
@@ -2606,10 +2632,14 @@ const page = {
   url() { return currentUrl; },
   context() { return ctx; },
   async goto(u) {
-    currentUrl = u;
     if (u === sessionUrl) {
       await fireVietqrRequest('step1_load');
+    } else if (u === 'about:blank') {
+      assert.equal(refBtnClicked, true, 'retire the fee document after copying');
+      const requestAborted = await fireVietqrRequest('document_unload');
+      assert.equal(requestAborted, true);
     }
+    currentUrl = u;
   },
   async route() { throw new Error('Must register persistent route on context, not page!'); },
   async unroute() { pageUnrouteCalls++; },
@@ -2647,7 +2677,8 @@ assert.equal(ctxUnrouteCalls, 0);
 assert.equal(pageUnrouteCalls, 0);
 assert.equal(r2.vietqr_block.route_scope, 'context');
 assert.equal(r2.vietqr_block.route_kept_active_after_step, true);
-assert.equal(r2.vietqr_block.route_abort_count, 2);
+assert.equal(currentUrl, 'about:blank');
+assert.equal(r2.vietqr_block.route_abort_count, 3, 'include requests during document teardown');
 assert.equal(r2.vietqr_block.vietqr_escaped_count, 0);
 
 // Simulate rogue VietQR request after step 2 and before close!
@@ -2682,7 +2713,7 @@ console.log('OC10_CONTINUOUS_ROUTE_OK');
         New-Item -ItemType Directory -Force -Path $unownedDir | Out-Null
         $keepFile = Join-Path $unownedDir 'preexisting-step1-guest-account.js'
         [System.IO.File]::WriteAllText($keepFile, 'PREEXISTING_DO_NOT_DELETE', [System.Text.UTF8Encoding]::new($false))
-        $remRes1 = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $unownedDir -PrivateRootFull $scratchDir -DirCreatedByRun:$false -ExplicitFilePaths @()
+        $remRes1 = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $unownedDir -PrivateRootFull $scratchDir -DirCreatedByRun:$false -ExplicitFilePaths @($keepFile)
         Assert-Equal $remRes1 $false "OC12 refuses cleanup of unowned directory (returns false)"
         Assert-True (Test-Path -LiteralPath $keepFile) "OC12 pre-existing unowned file preserved intact"
         Assert-Equal ([System.IO.File]::ReadAllText($keepFile, [System.Text.UTF8Encoding]::new($false))) 'PREEXISTING_DO_NOT_DELETE' "OC12 pre-existing bytes intact"
@@ -2695,6 +2726,30 @@ console.log('OC10_CONTINUOUS_ROUTE_OK');
         $remRes2 = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $ownedButOccupied -PrivateRootFull $scratchDir -DirCreatedByRun:$true -ExplicitFilePaths @()
         Assert-Equal $remRes2 $false "OC12 non-empty dir containing unowned file returns false without recursive wipe"
         Assert-True (Test-Path -LiteralPath $foreignFile) "OC12 foreign file inside dir NOT deleted"
+
+        $owned = Join-Path $scratchDir 'oc12-write-ownership'
+        $null = New-Item -ItemType Directory -Path $owned
+        $registered = [System.Collections.Generic.List[string]]::new()
+        $driverPath = Join-Path $owned 'guest.js'
+        [System.IO.File]::WriteAllText($driverPath, 'PREEXISTING')
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes('OC12_SYNTHETIC')
+        $failed = $false
+        try {
+            Write-PrivateOsClipboardDriver -TargetPath $driverPath -Directory $owned -Driver @{ bytes = $bytes } -CreatedFiles $registered
+        } catch { $failed = $true }
+        Assert-True $failed "OC12 refuses exclusive create of an occupied target"
+        Assert-Equal $registered.Count 0 "OC12 does not register the occupied target"
+        Assert-Equal ([System.IO.File]::ReadAllText($driverPath)) 'PREEXISTING' "OC12 preserves occupied target bytes"
+        $driverPath = Join-Path $owned 'guest-bad-hash.js'
+        $failed = $false
+        try {
+            Write-PrivateOsClipboardDriver -TargetPath $driverPath -Directory $owned -Driver @{ bytes = $bytes; sha256 = ('0' * 64) } -CreatedFiles $registered
+        } catch { $failed = $true }
+        Assert-True $failed "OC12 rejects a post-write verification failure"
+        Assert-Equal $registered.Count 1 "OC12 registers the created driver before verification"
+        Assert-Equal $registered[0] $driverPath "OC12 registers the failed driver's path"
+        $null = Remove-VerifiedPrivateRunArtifacts -PrivateDirFull $owned -PrivateRootFull $scratchDir -DirCreatedByRun:$true -ExplicitFilePaths $registered.ToArray()
+        Assert-True (-not (Test-Path -LiteralPath $driverPath)) "OC12 removes the driver even after verification fails"
     }
 
     Invoke-Control 'osclip_oc13_touched_survives_powershell_method_invocation_exception' {
@@ -2770,7 +2825,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const fn1 = eval(`(${fs.readFileSync(process.argv[2], 'utf8')})`);
 
-async function runMode(rejectAbort) {
+async function runMode(outcome) {
   let currentUrl = 'about:blank';
   let accountBtnClicked = false;
   let routeHandler = null;
@@ -2819,20 +2874,21 @@ async function runMode(rejectAbort) {
           request: () => req,
           async abort() {
             abortStarted = true;
-            if (rejectAbort) throw new Error('simulated abort failure');
             await new Promise(res => { releaseAbort = res; });
+            if (outcome === 'reject') throw new Error('simulated abort failure');
           },
         });
         while (!abortStarted) await new Promise(r => setTimeout(r, 5));
-        if (!rejectAbort) {
-          // Before abort() resolves, routeAbortCount MUST STILL BE 0 and pendingReqs.size MUST BE 1!
-          const g = ctx[Symbol.for('bh07.vietqrGuard')];
-          assert.equal(g.routeAbortCount, 0, 'abort count must NOT increment before await route.abort() completes');
-          assert.equal(g.pendingReqs.size, 1, 'pendingReqs must track in-flight abort');
-          releaseAbort();
+        const g = ctx[Symbol.for('bh07.vietqrGuard')];
+        const event = outcome === 'finished' ? 'requestfinished' : 'requestfailed';
+        for (const h of listeners[event]) h(req);
+        assert.equal(g.routeAbortCount, 0, 'abort count must NOT increment before await route.abort() completes');
+        if (event === 'requestfailed') {
+          assert.equal(g.pendingReqs.size, 1, 'requestfailed must not remove an in-flight abort');
+          assert.equal(g.escapedCount, 0, 'wait for abort confirmation before classifying requestfailed');
         }
+        releaseAbort();
         await routeP;
-        if (!rejectAbort) { for (const h of listeners.requestfailed) h(req); }
       }
     },
     on() {}, off() {},
@@ -2845,15 +2901,15 @@ async function runMode(rejectAbort) {
   return fn1(page);
 }
 
-const okRes = await runMode(false);
+const okRes = await runMode('ok');
 assert.equal(okRes.vietqr_block.route_abort_count, 1);
 assert.equal(okRes.vietqr_block.vietqr_seen_count, 1);
 assert.equal(okRes.vietqr_block.vietqr_pending_count, 0);
 assert.equal(okRes.vietqr_block.vietqr_abort_failed_count, 0);
 
-let threwOnAbortFail = false;
-try { await runMode(true); } catch { threwOnAbortFail = true; }
-assert.equal(threwOnAbortFail, true, 'abort() rejection must fail driver');
+for (const outcome of ['reject', 'finished']) {
+  await assert.rejects(runMode(outcome), /VietQR request escaped|route abort failed/);
+}
 console.log('OC14_ABORT_AWAIT_AND_PEND_OK');
 '@
         [System.IO.File]::WriteAllText($oc14NodePath, $oc14Code, [System.Text.UTF8Encoding]::new($false))
@@ -3030,7 +3086,7 @@ console.log('OC14_ABORT_AWAIT_AND_PEND_OK');
         Assert-Equal $m7Res.Receipt['case_error'] 'CLIPBOARD_EMPTY' "Mutant 7 misclassified read error as CLIPBOARD_EMPTY"
         Write-Output "  mutant M7 PASS: dropped clipReadErr misclassified injected read exception as CLIPBOARD_EMPTY"
 
-        # Mutant 8: Drop finally Clear -> private account number remains on clipboard after run
+        # Mutant 8: Drop the post-close Clear -> a late clipboard write remains despite the pre-close clear
         $clrPat = '\$atomicClearRes\s*=\s*Invoke-OsClipboardAtomicClear[^\r\n]+'
         Assert-Equal ([regex]::Matches($runAst.Extent.Text, $clrPat)).Count 1 "exact single finally Invoke-OsClipboardAtomicClear call"
         $mutClrText = ($runAst.Extent.Text -replace 'function\s+Invoke-OsClipboardRun', 'function Invoke-OsClipboardRunMutClr') -replace $clrPat, '$atomicClearRes = [ordered]@{ action = ''cleared_and_verified''; cleared_verified = $true }'
@@ -3038,9 +3094,25 @@ console.log('OC14_ABORT_AWAIT_AND_PEND_OK');
         $wsM8 = New-MockOsClipWorkspace -Name 'ws-mut8'
         $clipM8 = New-MockClipboardAdapter
         $stM8 = [hashtable]::Synchronized(@{ Opened = $false; SpawnedAtUtc = [datetime]::UtcNow; ExpectedCache = $expectedCache })
-        $null = Invoke-OsClipboardRunMutClr -RepoRoot $wsM8.Root -Mode 'cohost_copy' -Label 'mut8' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false -InjectedCliRunner ({ param($A, $Ar, $W, $T, $S, $Tr) if ($A -eq 'open') { $stM8.Opened = $true; $stM8.SpawnedAtUtc = [datetime]::UtcNow; & $Tr 999 $stM8.SpawnedAtUtc; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } }; if ($A -eq 'close') { $stM8.Opened = $false; return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true } } }) -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM8 -Text $chValidText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM8 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM8.Ops
-        Assert-Equal $clipM8.State.Text $chValidText "Mutant 8 dropping finally Clear leaves clipboard uncleared"
-        Write-Output "  mutant M8 PASS: dropped finally Clear left written clipboard text intact"
+        $m8Res = Invoke-OsClipboardRunMutClr -RepoRoot $wsM8.Root -Mode 'cohost_copy' -Label 'mut8' -OutDir '.build/out' -SampleIntervalMs 150 -MaxSamples 20 -MaxWindows 32 -OpenTimeoutSec 10 -DriverTimeoutSec 10 -CloseTimeoutSec 10 -ObserverTimeoutMs 2000 -ProcessQueryTimeoutMs 5000 -ClipboardTimeoutMs 500 -ClipboardPollIntervalMs 50 -DryRun:$false `
+            -InjectedCliRunner ({
+                param($A, $Ar, $W, $T, $S, $Tr)
+                if ($A -eq 'open') {
+                    $stM8.Opened = $true
+                    $stM8.SpawnedAtUtc = [datetime]::UtcNow
+                    & $Tr 999 $stM8.SpawnedAtUtc
+                } elseif ($A -eq 'close') {
+                    Set-MockClipboardWrite -Adapter $clipM8 -Text 'M8_LATE_SYNTHETIC_WRITE' -OwnerPid 7001
+                    $stM8.Opened = $false
+                }
+                return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false; CleanupOk = $true }
+            }) `
+            -InjectedStartRunCodeProcess ({ param($Ar, $W) Set-MockClipboardWrite -Adapter $clipM8 -Text $chValidText -OwnerPid 7001; return (Start-BoundedChildProcess -ExePath $pwshExe -ArgList @('-NoProfile', '-File', $chDrv) -WorkDir $W) }) `
+            -InjectedProcessSnapshot $makeSnapM -InjectedSnapshotState $stM8 -InjectedObserverRunner ({ param($St) return (New-MockObserverSample -StageName $St) }) -InjectedClipboardOps $clipM8.Ops
+        Assert-Equal $m8Res.Receipt['clipboard_pre_close_action'] 'cleared_and_verified' "Mutant 8 still clears before close"
+        Assert-Equal $m8Res.ExitCode 0 "Mutant 8 incorrectly reports PASS"
+        Assert-Equal $clipM8.State.Text 'M8_LATE_SYNTHETIC_WRITE' "Mutant 8 leaves the late write"
+        Write-Output "  mutant M8 PASS: dropped post-close Clear left the late write"
 
         # Mutant 9 (OC2): Drop Firefox PID tree ownership verification -> rogue PID 8888 falsely PASSes as Firefox
         $ownPat = '\$ownerInFirefoxTree\s*=\s*\(\$verifiedPids\s*-contains\s*\$ownerPidSeen\)'

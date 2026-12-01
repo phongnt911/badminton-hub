@@ -1,6 +1,7 @@
 # Bàn giao kỹ thuật: Đo clipboard Firefox headed mặc định qua OS clipboard Windows (Chờ review — Vòng sửa 2/2)
 
-**Trạng thái:** Chờ review  
+**Trạng thái vòng 3:** Có bản sửa trực tiếp của Codex trên `1f8825f`, chờ điều phối viên chạy lại controls, DryRun và smoke. Các mục ghi vòng sửa 2 giữ mốc bằng chứng của AGY.
+
 **Vai trò triển khai:** Antigravity (AGY) — Vòng sửa 2/2 (vòng cuối của AGY)  
 **Nhánh / Commit nền trước gói:** `feat/bh07-completion-local` tại `ee5325c183c4152a5582a72a02c44b811d482812` (R0 đã review tại `a62ee1e670773a46b81f7df677c59485af4587e5`; gốc trước gói tại `42515fd51c889710e766696405218f16b19a55df`; không tạo commit mới)  
 **Ngày cập nhật vòng sửa 2:** 2026-12-01  
@@ -165,7 +166,20 @@ Kết quả: Exit code `0`, `invocation_id: "ac714af5105b"`, `"ok": true`, `"dry
 
 ## 5. Danh mục `NOT RUN` (chờ review & điều phối viên chạy)
 
-- **Chưa chạy live bản cuối `scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1`:** Điều phối viên chạy một lần sau review trên máy thử riêng không có tiến trình/người dùng chạm clipboard.
+- Điều phối viên đã chạy Win32 smoke thật tại `1f8825f`, log `.build/osclip-review/win32_smoke_real.log` ghi 6/6, exit `0`. Smoke trên bản sửa Codex ở mục 6 còn **NOT RUN**.
 - **Chưa chạy runtime Firefox headed thật (`-Mode cohost_copy` và `-Mode guest_qr`) qua `playwright-cli`:** Chưa đo hành vi viết OS clipboard thật của Firefox, chặn `https://img.vietqr.io/**` trên Flutter web thật hay kiểm sink `.playwright-cli/` thật sau một phiên live.
 - **Chưa chạy Docker, Supabase local/staging, Flutter analyze/test, hoặc `read_copy_qr_expected.py`.**
 - **V2 / V2b / BH-07 / V8 vẫn chưa nghiệm thu; không merge/deploy/pilot/BH-08.**
+
+## 6. Vòng 3 trên `1f8825f`
+
+Codex sửa trực tiếp, không độc lập. Bằng chứng 30/30 controls và 6/6 smoke của điều phối viên thuộc `1f8825f`. Bản sửa cục bộ cần log mới. Lệnh và tiêu chí kiểm lại nằm trong [review vòng 3](firefox_os_clipboard_review_r1_20261201.md#vòng-3-1f8825f).
+
+- Clipboard đã được lượt chạy chạm sẽ được dọn theo owner trước khi đóng Firefox, rồi được kiểm và dọn lại sau `close`. Cả hai lần dùng cùng thao tác kiểm owner và xóa trong một lần mở clipboard. Receipt ghi hành động trước `close` ở `clipboard_pre_close_action`. Lỗi `close` vẫn cho exit `1`.
+- Cả hai lượt copy Guest vẫn dùng cùng tài liệu qua lần bấm copy thứ hai. Driver chuyển sang `about:blank` sau khi xác nhận snackbar và `timeOrigin`, rồi mới lấy bộ đếm VietQR cuối. Route giữ đến khi đóng context. `requestfailed` khi `abort()` đang chờ không tự tăng số request thoát. Promise reject, request hoàn tất, request chưa phân loại hoặc bộ đếm lệch đều chặn bước.
+- Driver tạm được đăng ký ngay sau khi mở bằng `CreateNew`. Nếu ghi hoặc xác minh SHA lỗi, cleanup vẫn có đường dẫn do chính lượt chạy tạo. Cleanup kiểm thư mục và file trước khi xóa và chỉ xóa thư mục rỗng.
+- Smoke dùng cùng adapter C# trên desktop và kiểm thêm PID, HWND, sequence đổi, nội dung tổng hợp còn nguyên sau lần từ chối dọn, exit tiến trình con và hủy HWND thành công. Log chỉ ghi cờ, mã lỗi và metadata. Seam OC1 dùng `1418` và `0` cho lỗi lúc ghi. Mã `5` trong log smoke cũ là lỗi mở khi tiến trình con giữ khóa.
+
+## Điều phối viên kiểm sau sửa trực tiếp vòng 3 của Codex (01/12/2026)
+
+Trên working tree chứa bản sửa trực tiếp OC16–OC19 của Codex (không độc lập), điều phối viên chạy đúng các lệnh Codex yêu cầu: controls `firefox_headed_os_clipboard_controls.ps1` 30/30 PASS exit 0; `node --check` template exit 0; DryRun `cohost_copy` và `guest_qr` exit 0; smoke `-DryRun` exit 0; smoke Win32 thật (dữ liệu tổng hợp, chủ dự án đã cho phép chạy không cần hỏi) 6/6 PASS exit 0. Điều kiện của kết luận "Đạt có điều kiện" vòng 3 đã đáp ứng. Runtime Firefox headed hai mode trên fixture app vẫn NOT RUN; Firefox clipboard chưa được nghiệm thu, full V2/BH-07/V8 chưa nghiệm thu.

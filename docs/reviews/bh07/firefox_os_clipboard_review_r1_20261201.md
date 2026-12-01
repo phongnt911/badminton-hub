@@ -1,6 +1,6 @@
 # Review độc lập R1 — Firefox headed, clipboard Windows
 
-**Vòng 2 (`d3abad9`) — Chưa đạt trong phạm vi tooling.** Cleanup có thể xóa clipboard hoặc file ngoài lượt chạy. Đường lỗi native chưa giữ đầy đủ mã lỗi và dấu hiệu đã ghi một phần. Smoke Win32 thật và runtime Firefox headed đều **NOT RUN**. Còn mở **P0: 0, P1: 6, P2: 5**.
+**Vòng 3 (`1f8825f`) — Đạt có điều kiện cho bản sửa cục bộ.** Codex đã sửa trực tiếp các phát hiện còn lại. Chờ điều phối viên chạy lại controls, DryRun và smoke Win32 trên bản sửa. Firefox headed thật **NOT RUN**. Còn **0 phát hiện chưa có bản sửa**.
 
 ## Phạm vi và bằng chứng
 
@@ -104,3 +104,84 @@ Controls có assertion thực thi và tổng hợp lỗi ra exit 1. M2/M7 kiểm
 Kiểm tĩnh và controls qua seam đủ để kết luận **Chưa đạt** tại SHA này. Để chốt **Đạt phạm vi tooling**, bản sửa cần đóng các lỗi mở, có đối chứng cho các nhánh rủi ro và đạt smoke qua adapter Win32 thật. Smoke xác nhận hợp đồng adapter. Hai mode Firefox trên fixture app vẫn cần bằng chứng runtime riêng.
 
 **Chưa đạt phạm vi tooling — P0: 0, P1: 6, P2: 5 còn mở.**
+
+## Vòng 3 (1f8825f)
+
+Codex review `1f8825f82e7741fbab8ff76bf6a49342db71b351` trên `feat/bh07-completion-local`, base `ee5325c183c4152a5582a72a02c44b811d482812`. AGY đã hết 2 vòng sửa. Áp dụng đúng tiền đề chủ dự án đã chốt trong bàn giao. Máy Windows dùng riêng cho lượt thử, chủ dự án không thao tác hay copy và không chạy phiên Playwright CLI hoặc trình quản lý clipboard song song. Race với tiến trình ngoài và khả năng đọc clipboard bất đồng bộ đã được khai. Tiến trình con trong smoke là đầu dò có điều khiển của chính smoke. [Quyết định chủ dự án](firefox_os_clipboard_handoff_20261201.md#1-quyết-định-chủ-dự-án--tiền-đề-chạy)
+
+### Lệnh và bằng chứng
+
+| Lệnh hoặc phép kiểm | Kết quả |
+|---|---|
+| `git status --short --branch`, `git rev-parse HEAD 1f8825f ee5325c`, `git diff ee5325c 1f8825f` và diff riêng bốn script hạ tầng | HEAD và base đúng SHA. Có một file cấu hình untracked từ trước. Handoff, review và bốn script của gói nằm trong delta. Bốn script hạ tầng dùng chung có cùng byte Git. |
+| Đọc `.build/osclip-review/controls_r2.log`, kiểm bằng `git show 1f8825f:<path>` và Node.js `crypto.createHash('sha256')` | SHA-256 khớp 8/8. Đủ 30 tên nhóm đúng thứ tự và M1–M15. Log điều phối viên ghi `30/30`, `failed_controls=0`, exit `0`. |
+| Đọc `.build/osclip-review/win32_smoke_real.log`, đối chiếu các nhánh `Record-SmokeCheck` tại `1f8825f` | Đúng 6 tên theo thứ tự, `dry_run=false`, `failed=0`, exit `0`, `win32_err=5`, `format_after=0`, `has_unicode=false`. Log thuộc lượt điều phối viên khai và không có SHA riêng. |
+| `node --check scripts/bh07_browser/web_copy_os_clipboard_scenario.js` và `git diff --check` | Exit `0`. |
+| `node -e` với ba probe JS trích từ controls, dựng driver trong bộ nhớ | Trước sửa, 3/3 thất bại ở các assertion mới về `requestfailed` khi abort còn chờ, thiếu lần chuyển sang `about:blank` và thiếu snapshot sau khi kết thúc tài liệu. Sau sửa, 3/3 qua. Probe dùng mock Playwright. |
+
+### Trạng thái từng OC
+
+| ID | Trạng thái tại `1f8825f` | Căn cứ và trạng thái sau sửa |
+|---|---|---|
+| OC1 | Đóng lỗi mất mã khác 0, còn nhánh mã gốc 0 | `firefox_headed_os_clipboard.ps1:409–445,558–599`. Mã native được chụp trước `GlobalFree`. Seam giữ `1418` qua cleanup trả `6`. Nhánh fallback khi mã gốc bằng `0` vẫn lấy lại last-error sau cleanup. Codex bỏ fallback và thêm seam mã `0`. |
+| OC2 | Đóng theo tiền đề | `firefox_headed_os_clipboard.ps1:1362–1388,1760–1878`. Arm kiểm PID harness, HWND khác 0 trùng HWND ghi và delta dương. Sau click kiểm sequence, PID trong cây Firefox và snapshot xác nhận. Race với tiến trình ngoài nằm trong giới hạn đã khai. |
+| OC3 | Đóng phần kiểm/xóa nguyên tử và ưu tiên lỗi. Còn mở với owner bị hủy khi close | `firefox_headed_os_clipboard.ps1:603–666,2854–2919`. Giữ clipboard khi owner lạ hoặc không xác định. Kiểm owner, xóa và đếm format diễn ra trong một lần mở clipboard. Lỗi khi đóng giữ exit `1`. Codex sửa nhánh owner mất theo OC16. |
+| OC5 | Đóng | `firefox_headed_os_clipboard.ps1:2056–2180,2942–2952`. Quét file mới/đổi, phát hiện canary trên đĩa chặn PASS, kể cả file có từ trước bị append. Cleanup sink do điều phối viên thực hiện. |
+| OC6 | Đóng | `firefox_headed_os_clipboard.ps1:117–151,1425–1497,3150–3154`. Log bước Guest 1 chỉ ghi HMAC trên đầu ra thô từ lần ghi đầu tiên, lỗi xác minh chặn PASS và khóa bị xóa trong `finally` ngoài cùng. |
+| OC7 | Đóng | `firefox_headed_os_clipboard.ps1:365–400,509–555`. Dò NUL tại biên UTF-16LE và decode strict. Seam surrogate đơn bổ sung cho lỗi unlock, close, buffer và hậu kiểm format. |
+| OC11 | Đóng | `firefox_headed_os_clipboard.ps1:2028–2053,2056–2180,2500–2506`. Sink chỉ kiểm kê và quét, inventory lỗi dừng trước khi mở browser. File mới hay file có sẵn đều được giữ. |
+| OC12 | Đóng overlap và xóa đệ quy. Còn mở nếu xác minh file lỗi sau lúc tạo | `firefox_headed_os_clipboard.ps1:1958–2026,2516–2533,2707–2715` và helper `firefox_headed_guarded_twophase.ps1:195–205`. Codex sửa đăng ký file vừa tạo và thứ tự kiểm quyền dọn theo OC18. |
+| OC13 | Đóng | `firefox_headed_os_clipboard.ps1:28–38,558–599,1344–1351`. Sau khi `EmptyClipboard` thành công, C# giữ cờ đã sửa trong exception. PowerShell duyệt `InnerException`. Seam gọi C# qua PowerShell kiểm cả lỗi trước khi xóa và lỗi close sau khi ghi. |
+| OC14 | Đóng một phần. Còn mở với sự kiện đến trước khi promise settle hoặc sau snapshot bước 2 | `web_copy_os_clipboard_scenario.js:185–220,225–247,626–627` và `firefox_headed_os_clipboard.ps1:1197–1224`. Validator kiểm đủ bộ đếm và từ chối pending, reject hoặc seen lệch. Codex sửa thứ tự sự kiện và chốt telemetry theo OC17. |
+| OC15 | Đóng | `firefox_headed_os_clipboard.ps1:1124–1163,1197–1224,1553–1560`. PASS và FAIL đều qua allowlist số, bool và enum. Control có trường phụ và giá trị sai kiểu chứa canary. |
+
+OC4, OC8, OC9 và OC10 giữ kết luận đóng đã ghi ở vòng 2. Các thay đổi trực tiếp có đối chứng trong nhóm OC3, OC10, OC12, OC14 và mutant M8.
+
+### Smoke Win32 tại `1f8825f` so với tiêu chí vòng 2
+
+| Tiêu chí | Kết quả đối chiếu |
+|---|---|
+| Adapter production và desktop Windows thật | Có. Script dot-source harness rồi gọi `Initialize-OsClipboardWin32Type` và các phương thức `CreateOwnerWindow`, `SetTextWithOwner`, `GetSnapshotWithOwner`, `ClearIfExpectedWithOwner` của cùng lớp C# production. PowerShell con cũng nạp cùng file và lấy `RealApi` để mở khóa Win32 thật. Harness chính chỉ chạy entry point khi được gọi như script. |
+| Unicode có dấu và CRLF, đọc Ordinal, PID/HWND và sequence | Log ghi cả bốn cờ ghi/đọc là true. Lần đọc lặp so Ordinal và sequence không đổi. |
+| Tiến trình con giữ khóa và lỗi không sửa clipboard | Log ghi ném lỗi mở Win32 `5`, `modified=false` và đọc lại sentinel Ordinal đúng sau khi tiến trình con nhả khóa. |
+| Đổi owner/sequence và giữ nguyên dữ liệu mới | Chưa đủ. Tại `1f8825f`, smoke kiểm `skipped_external_owner` và còn format, nhưng thiếu kiểm PID của tiến trình con, sequence thực sự đổi và text mới còn nguyên. OC19 bổ sung các assertion đó. |
+| Xóa dữ liệu thuộc lượt thử, xác minh 0 format và hủy HWND | Log xác nhận 0 format, không có Unicode text và text null theo assertion. Ca cũ in PASS trước khi hủy HWND, lỗi hủy bị bỏ qua. OC19 chuyển hủy HWND vào đường PASS, trong cùng runspace đã tạo HWND. |
+| Lỗi ghi một phần qua seam C# và PowerShell | Đối chứng OC13 kiểm `MethodInvocationException` thật trên đường gọi static C#, trước khi xóa và sau khi đã ghi nhưng close lỗi. Log controls của điều phối viên ghi PASS. |
+
+### Phát hiện mới
+
+Các dòng trỏ vào mã tại `1f8825f`, trừ khi có ghi SHA khác.
+
+| ID | P0/P1/P2 | file:dòng | Mô tả | Cách sửa |
+|---|---|---|---|---|
+| OC16 | P1 | `firefox_headed_os_clipboard.ps1:626–635,2854–2900` | Khi Firefox đóng, cửa sổ owner có thể mất trong khi Win32 giữ format đã render. Cleanup gọi sau close nhìn thấy PID 0, giữ lại dữ liệu lượt chạy và trả lỗi ngay cả trên máy thử riêng. [Microsoft GetClipboardOwner](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardowner) · [Microsoft WM_RENDERALLFORMATS](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats) | Dọn bằng kiểm owner nguyên tử khi còn Firefox. Sau close vẫn dọn/xác minh và giữ nhánh bảo toàn owner chưa xác định. Control mô phỏng mất owner khi đóng, ghi muộn và owner lạ. |
+| OC17 | P2 | `web_copy_os_clipboard_scenario.js:185–220,525–530,626–627` | `requestfailed` có thể được xử lý trước khi promise `abort()` hoàn tất. Handler cũ xóa pending và tính nhầm escape. Bộ đếm bước hai còn được chốt khi trang phí có thể phát request lúc teardown. | Theo dõi request đã bắt đầu abort, giữ pending đến khi promise settle và tính request hoàn tất là escape. Chuyển trang phí sang `about:blank` sau copy cùng tài liệu và lấy bộ đếm sau lần chuyển. Route giữ qua close. |
+| OC18 | P1 | `firefox_headed_os_clipboard.ps1:1977–2006,2527–2533`, `firefox_headed_guarded_twophase.ps1:195–205` | Helper chuyển file thô vào đích rồi kiểm link/hash. Nếu bước xác minh lỗi, caller chưa đăng ký path và cleanup bỏ sót file do chính lượt chạy tạo. Cleanup cũ cũng duyệt file trước khi xác minh quyền sở hữu thư mục. | Dùng `CreateNew` trong thư mục private, đăng ký file ngay sau khi tạo và kiểm link/hash sau khi đóng stream. Kiểm thư mục và quyền sở hữu trước khi chạm file. Thêm đối chứng file có sẵn và post-write hash lỗi. |
+| OC19 | P2 | `firefox_os_clipboard_win32_smoke.ps1:154–192` | Ca giữ owner ngoài có thể xanh dù text hoặc sequence đã đổi. Hủy HWND lỗi hoặc tiến trình con exit nonzero cũng chưa chặn PASS. | Đối chiếu PID, HWND, sequence và sentinel Ordinal trước/sau dọn. Yêu cầu tiến trình con exit 0 và hủy HWND thành công trước khi in PASS. |
+
+### Sửa trực tiếp
+
+**Codex sửa trực tiếp, không độc lập.**
+
+- `firefox_headed_os_clipboard.ps1` giữ mã native kể cả `0`, đăng ký driver lúc tạo và dọn clipboard trước/sau close theo OC1, OC16 và OC18.
+- `web_copy_os_clipboard_scenario.js` sửa phân loại `requestfailed` và chốt VietQR khi tài liệu phí đã kết thúc theo OC17.
+- `firefox_headed_os_clipboard_controls.ps1` bổ sung ca seam mã 0, mất owner lúc đóng, file có sẵn và hash sai, requestfailed sớm, abort reject, request hoàn tất và route khi trang phí kết thúc. Cập nhật M8 để chỉ bỏ hậu kiểm khi có ghi muộn sau lần dọn đầu.
+- `firefox_os_clipboard_win32_smoke.ps1` bổ sung các kiểm chứng của OC19. Bàn giao ghi phạm vi bản sửa và mốc log cũ.
+
+### NOT RUN trên bản sửa và lệnh kiểm lại
+
+Codex chưa chạy PowerShell trong sandbox. Điều phối viên chạy từ thư mục gốc repo. Smoke live dùng dữ liệu tổng hợp trên desktop Windows theo tiền đề đã duyệt.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode cohost_copy
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -DryRun -Mode guest_qr
+pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1 -DryRun
+pwsh -NoProfile -File scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1
+```
+
+- Yêu cầu controls `30/30`, M1–M15 và exit `0`. Hai DryRun harness phải trả đúng mode và kế hoạch cùng session cho Guest. DryRun smoke phải trả `checks=0`. Smoke thật cần `6/6`, exit `0`, `owner_changed=true`, `sequence_changed=true`, `exact_data_preserved=true`, `owner_destroyed=true`, `child_exit=0` và `format_after=0`. Ghi log mới và exit cho từng lệnh.
+- **NOT RUN** cả hai mode Firefox headed thật, kể cả clipboard Firefox, egress VietQR qua loopback, foreground/occlusion và sink CLI trong lượt live. Telemetry nội bộ dừng khi context đóng. Smoke native chỉ xác minh adapter.
+- **NOT RUN** Flutter build/analyze/test, Docker/Supabase/SQL, producer file expected và fingerprint DB/Auth. V2, V2b, BH-07 và V8 chưa nghiệm thu.
+
+**Đạt có điều kiện trong phạm vi tooling, chờ điều phối viên chạy lại controls, DryRun và smoke. Còn 0 phát hiện chưa có bản sửa. Có sửa trực tiếp.**

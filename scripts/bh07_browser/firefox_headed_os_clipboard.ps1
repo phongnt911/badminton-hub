@@ -63,7 +63,7 @@ function Import-OsClipboardHarnessHelpers {
             Label = 'firefox_headed_guarded_twophase.ps1'
             Functions = @(
                 'Initialize-SingleLinkCheckType', 'Get-WindowsFileLinkCount',
-                'Assert-FileSafeSingleLink', 'Write-HandoffFileExclusiveNoAlias',
+                'Assert-FileSafeSingleLink',
                 'Resolve-GuardedNonReparseLeafFile', 'Test-PositiveFiniteNumber',
                 'Invoke-GuardedRunCodeStage', 'New-UnrunPhaseReceipt'
             )
@@ -569,7 +569,6 @@ namespace Bh07OsClipboard {
                 clipboardModified = true;
                 int setErr = 0;
                 if (!api.SetUnicodeTextBytes(utf16, out setErr)) {
-                    if (setErr == 0) setErr = api.LastError();
                     var ex = new Win32Exception(setErr, "SetClipboardData failed (win32=" + setErr + ")");
                     ex.Data["ClipboardModified"] = true;
                     throw ex;
@@ -1955,6 +1954,29 @@ function Invoke-OsClipboardStep {
     }
 }
 
+function Write-PrivateOsClipboardDriver {
+    param(
+        [string]$TargetPath,
+        [string]$Directory,
+        [System.Collections.IDictionary]$Driver,
+        [System.Collections.Generic.List[string]]$CreatedFiles
+    )
+    $dirItem = Get-Item -LiteralPath $Directory -Force
+    if (-not $dirItem.PSIsContainer -or ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        [System.IO.Path]::GetDirectoryName($TargetPath) -ine $Directory) {
+        Fail-Guard 'PRIVATE_DRIVER_WRITE_FAILED' 'invalid directory for ephemeral driver'
+    }
+    $stream = [System.IO.FileStream]::new($TargetPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $CreatedFiles.Add($TargetPath)
+        $stream.Write($Driver['bytes'], 0, $Driver['bytes'].Length)
+    } finally {
+        $stream.Dispose()
+    }
+    $null = Assert-FileSafeSingleLink -FilePath $TargetPath -ExpectedDirFull $Directory -ErrorCode 'PRIVATE_DRIVER_WRITE_FAILED'
+    Assert-WrittenFileSha256 -FilePath $TargetPath -ExpectedSha256 $Driver['sha256']
+}
+
 function Remove-VerifiedPrivateRunArtifacts {
     param(
         [string]$PrivateDirFull,
@@ -1963,7 +1985,7 @@ function Remove-VerifiedPrivateRunArtifacts {
         [string[]]$ExplicitFilePaths = @()
     )
     $allDeleted = $true
-    if ([string]::IsNullOrWhiteSpace($PrivateDirFull) -or [string]::IsNullOrWhiteSpace($PrivateRootFull)) {
+    if (-not $DirCreatedByRun -or [string]::IsNullOrWhiteSpace($PrivateDirFull) -or [string]::IsNullOrWhiteSpace($PrivateRootFull)) {
         return $false
     }
     $canonRoot = [System.IO.Path]::GetFullPath($PrivateRootFull)
@@ -1972,22 +1994,29 @@ function Remove-VerifiedPrivateRunArtifacts {
     if (-not $canonDir.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         return $false
     }
-    $dirPrefix = $canonDir.TrimEnd('\') + '\'
+    foreach ($dir in @($canonRoot, $canonDir)) {
+        try {
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            $di = Get-Item -LiteralPath $dir -Force
+            if (-not $di.PSIsContainer -or ($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $di.LinkTarget)) {
+                return $false
+            }
+        } catch {
+            return $false
+        }
+    }
 
     foreach ($ep in $ExplicitFilePaths) {
         if ([string]::IsNullOrWhiteSpace($ep)) { continue }
         $tp = [System.IO.Path]::GetFullPath($ep)
-        if (-not $tp.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ([System.IO.Path]::GetDirectoryName($tp) -ine $canonDir) {
             $allDeleted = $false
             continue
         }
         if (Test-Path -LiteralPath $tp) {
             try {
+                $null = Assert-FileSafeSingleLink -FilePath $tp -ExpectedDirFull $canonDir -ErrorCode 'PRIVATE_DRIVER_CLEANUP_FAILED'
                 $fi = Get-Item -LiteralPath $tp -Force
-                if (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $fi.LinkTarget)) {
-                    $allDeleted = $false
-                    continue
-                }
                 if ($fi.IsReadOnly) {
                     $fi.IsReadOnly = $false
                 }
@@ -2001,19 +2030,9 @@ function Remove-VerifiedPrivateRunArtifacts {
         }
     }
 
-    if (-not $DirCreatedByRun) {
-        return $false
-    }
-
     if (Test-Path -LiteralPath $canonDir) {
         try {
-            $di = Get-Item -LiteralPath $canonDir -Force
-            if (($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or ($null -ne $di.LinkTarget) -or (-not $di.PSIsContainer)) {
-                $allDeleted = $false
-            } else {
-                # Strictly non-recursive: fails closed if an unowned/unexpected file exists inside dir!
-                [System.IO.Directory]::Delete($canonDir, $false)
-            }
+            [System.IO.Directory]::Delete($canonDir, $false)
         } catch {
             $allDeleted = $false
         }
@@ -2335,6 +2354,7 @@ function Invoke-OsClipboardRun {
         sequence_delta_rule                   = 'must_be_>=1_and_sequence_nonzero'
         sequence_delta_not_one_interpretation = 'recorded_only_not_auto_concluded_when_attributed_to_firefox_tree'
         vietqr_block_scope                    = 'context_persistent_until_browser_close'
+        vietqr_final_snapshot                 = 'after_guest_fee_document_retires_to_about_blank'
         vietqr_post_close_telemetry           = 'not_observable_after_cli_close_declared_limit'
         cli_sink_audit_policy                 = 'inventory_and_canary_scan_only_never_delete'
         operator_host_clipboard_constraint    = 'Dedicated single-user test machine: operator must not copy or run concurrent playwright-cli/clipboard tools during run.'
@@ -2440,6 +2460,7 @@ function Invoke-OsClipboardRun {
         $clipboardTouchState = @{ Touched = $false }
         $clipboardClearedVerified = $null
         $clipboardCleanupAction = 'skipped_untouched'
+        $clipboardPreCloseAction = 'skipped_untouched'
         $privateDriverDeletedVerified = $false
         $privateSubDirCreated = $false
         $privateRootFull = $canonPrivateRoot
@@ -2524,13 +2545,8 @@ function Invoke-OsClipboardRun {
                 New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'guest_copy_account' -ExpectedReceiver $expectedReceiverInfo.data
             }
             $step1DriverFullPath = [System.IO.Path]::GetFullPath((Join-Path $privateSubDirFull $step1DriverLeaf))
-            $step1DriverSha256 = Write-HandoffFileExclusiveNoAlias `
-                -TargetPath $step1DriverFullPath `
-                -ExpectedDirFull $privateSubDirFull `
-                -Bytes $step1Spec.bytes `
-                -FixtureLabel $Label `
-                -ErrorCode 'STEP1_DRIVER_WRITE_FAILED'
-            [void]$privateDriverPathsCreated.Add($step1DriverFullPath)
+            Write-PrivateOsClipboardDriver -TargetPath $step1DriverFullPath -Directory $privateSubDirFull -Driver $step1Spec -CreatedFiles $privateDriverPathsCreated
+            $step1DriverSha256 = $step1Spec.sha256
         $step1DriverInfo = [ordered]@{
             full_path   = $step1DriverFullPath
             rel_forward = $step1DriverRelForward
@@ -2706,13 +2722,8 @@ function Invoke-OsClipboardRun {
                         $step1DocOrigin = $step1Res.document_time_origin
                         $step2Spec = New-OsClipboardStepDriverBytes -TemplateBytes $tplBytesPinned -Step 'guest_copy_reference' -ExpectedDocTimeOrigin $step1DocOrigin
                         $step2DriverFullPath = [System.IO.Path]::GetFullPath((Join-Path $privateSubDirFull $step2DriverLeaf))
-                        $step2DriverSha256 = Write-HandoffFileExclusiveNoAlias `
-                            -TargetPath $step2DriverFullPath `
-                            -ExpectedDirFull $privateSubDirFull `
-                            -Bytes $step2Spec.bytes `
-                            -FixtureLabel $Label `
-                            -ErrorCode 'STEP2_DRIVER_WRITE_FAILED'
-                        [void]$privateDriverPathsCreated.Add($step2DriverFullPath)
+                        Write-PrivateOsClipboardDriver -TargetPath $step2DriverFullPath -Directory $privateSubDirFull -Driver $step2Spec -CreatedFiles $privateDriverPathsCreated
+                        $step2DriverSha256 = $step2Spec.sha256
                         $step2DriverInfo = [ordered]@{
                             full_path   = $step2DriverFullPath
                             rel_forward = $step2DriverRelForward
@@ -2851,7 +2862,17 @@ function Invoke-OsClipboardRun {
             $caseError = 'UNEXPECTED_RUNNER_ERROR'
         }
     } finally {
-        # Step 1 of cleanup: CLOSE browser session BEFORE clearing clipboard so no late browser write survives cleanup (OC3)
+        # Clear while Firefox can still be identified as the owner. Closing can leave data without an owner.
+        if ($sessionAttempted -and $clipboardTouchState['Touched'] -eq $true) {
+            try {
+                $preCloseClear = Invoke-OsClipboardAtomicClear -ClipOps $clipOps -HarnessPid $PID -AllowedFirefoxPids @($knownOwnedFirefoxPids)
+                $clipboardPreCloseAction = [string]$preCloseClear['action']
+            } catch {
+                $clipboardPreCloseAction = 'clear_failed'
+            }
+        }
+
+        # Close the session before verifying clipboard cleanup again.
         if ($sessionAttempted) {
             try {
                 $closeCmdArgs = $closeArgv[1..($closeArgv.Count - 1)]
@@ -3110,6 +3131,7 @@ function Invoke-OsClipboardRun {
         case_error                            = $caseError
         cleanup_ok                            = $cleanupOk
         cleanup_error                         = $cleanupError
+        clipboard_pre_close_action            = $clipboardPreCloseAction
         clipboard_cleanup_action              = $clipboardCleanupAction
         clipboard_cleared_verified            = $clipboardClearedVerified
         cli_sink_audit                        = $cliSinkAudit

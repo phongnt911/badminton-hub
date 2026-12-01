@@ -1,5 +1,6 @@
 param(
     [switch]$DryRun,
+    [ValidateRange(1, 60000)]
     [int]$ChildTimeoutMs = 10000
 )
 
@@ -49,6 +50,7 @@ $checksFailed = 0
 $details = [System.Collections.Generic.List[object]]::new()
 $hwnd = [IntPtr]::Zero
 $syntheticSentinel = 'BH07-WIN32-SMOKE-T' + [char]0x1ED5 + 'ng-' + [char]0x0111 + "`r`nLine2-" + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$externalSentinel = 'BH07-EXT-SYNTH-LOCK-RELEASED'
 
 function Record-SmokeCheck {
     param([string]$Name, [bool]$Passed, $Meta = $null)
@@ -70,7 +72,7 @@ try {
     $setRes = $win32::SetTextWithOwner($hwnd, $syntheticSentinel)
     $snap1 = $win32::GetSnapshotWithOwner($hwnd)
     $ordMatch1 = [string]::Equals([string]$snap1.Text, $syntheticSentinel, [System.StringComparison]::Ordinal)
-    $seqOk1 = ($snap1.Sequence -ne 0UL) -and ($snap1.Sequence -ge $setRes.SequenceAfter) -and ($snap1.Sequence -ne $preSeq)
+    $seqOk1 = ($snap1.Sequence -ne 0UL) -and ($snap1.Sequence -ne $preSeq) -and ($setRes.SequenceAfter -ne $preSeq)
     $ownOk1 = ($snap1.OwnerPid -eq $PID) -and ($snap1.OwnerHwndHex -ceq $hwndHex)
     Record-SmokeCheck -Name 'write_and_read_synthetic_unicode_crlf' -Passed ($ordMatch1 -and $seqOk1 -and $ownOk1) -Meta @{
         ordinal_match    = $ordMatch1
@@ -80,7 +82,8 @@ try {
     }
 
     $snap2 = $win32::GetSnapshotWithOwner($hwnd)
-    $stableOk = [string]::Equals([string]$snap2.Text, $syntheticSentinel, [System.StringComparison]::Ordinal) -and ($snap2.Sequence -eq $snap1.Sequence)
+    $stableOk = [string]::Equals([string]$snap2.Text, $syntheticSentinel, [System.StringComparison]::Ordinal) -and ($snap2.Sequence -eq $snap1.Sequence) -and
+        ($snap2.OwnerPid -eq $PID) -and ($snap2.OwnerHwndHex -ceq $hwndHex)
     Record-SmokeCheck -Name 'repeat_read_stable' -Passed $stableOk -Meta @{ seq_equal = ($snap2.Sequence -eq $snap1.Sequence) }
 
     # Second PowerShell process reusing production Bh07OsClipboard.Win32Clipboard locks OS clipboard, then writes external synthetic owner
@@ -102,11 +105,12 @@ try {
     [Console]::Out.Flush()
     `$cmd2 = [Console]::In.ReadLine()
     if (`$cmd2 -ne 'DO_EXT_WRITE') { throw 'UNEXPECTED_CMD2' }
-    `$null = [Bh07OsClipboard.Win32Clipboard]::SetTextWithOwner(`$chHwnd, 'BH07-EXT-SYNTH-LOCK-RELEASED')
+    `$null = [Bh07OsClipboard.Win32Clipboard]::SetTextWithOwner(`$chHwnd, '$externalSentinel')
     [Console]::Out.WriteLine('EXT_WRITTEN')
     [Console]::Out.Flush()
     `$null = [Console]::In.ReadLine()
-    `$null = [Bh07OsClipboard.Win32Clipboard]::ClearIfExpectedWithOwner(`$chHwnd, `$PID, [int[]]@())
+    `$childClear = [Bh07OsClipboard.Win32Clipboard]::ClearIfExpectedWithOwner(`$chHwnd, `$PID, [int[]]@())
+    if (-not `$childClear.ClearedVerified) { throw 'CHILD_CLEAR_NOT_VERIFIED' }
 } finally {
     if (`$chHwnd -ne [IntPtr]::Zero) { [Bh07OsClipboard.Win32Clipboard]::DestroyOwnerWindow(`$chHwnd) }
 }
@@ -145,7 +149,8 @@ try {
     if ($unlockTask.Result -cne 'UNLOCKED') { throw "CHILD_UNLOCK_UNEXPECTED:$($unlockTask.Result)" }
 
     $afterLockSnap = $win32::GetSnapshotWithOwner($hwnd)
-    $preservedDuringLock = [string]::Equals([string]$afterLockSnap.Text, $syntheticSentinel, [System.StringComparison]::Ordinal)
+    $preservedDuringLock = [string]::Equals([string]$afterLockSnap.Text, $syntheticSentinel, [System.StringComparison]::Ordinal) -and
+        ($afterLockSnap.Sequence -eq $snap2.Sequence) -and ($afterLockSnap.OwnerHwndHex -ceq $hwndHex) -and ($afterLockSnap.OwnerPid -eq $PID)
     Record-SmokeCheck -Name 'second_process_lock_fails_with_win32_error_and_preserves_clipboard' -Passed ($threwLock -and $lockErrCode -ne 0 -and (-not $lockModified) -and $preservedDuringLock) -Meta @{
         threw     = $threwLock
         win32_err = $lockErrCode
@@ -159,31 +164,58 @@ try {
     if (-not $extTask.Wait($smokeChildTimeoutMs)) { throw 'CHILD_EXT_WRITE_TIMEOUT' }
     if ($extTask.Result -cne 'EXT_WRITTEN') { throw "CHILD_EXT_UNEXPECTED:$($extTask.Result)" }
 
+    $externalSnap = $win32::GetSnapshotWithOwner($hwnd)
+    $ownerChanged = ($externalSnap.OwnerPid -eq $childProc.Id) -and ($externalSnap.OwnerHwndHex -cne $hwndHex) -and ($externalSnap.OwnerHwndHex -cne '0x00000000')
+    $sequenceChanged = ($externalSnap.Sequence -ne 0UL) -and ($externalSnap.Sequence -ne $afterLockSnap.Sequence)
     $skipRes = $win32::ClearIfExpectedWithOwner($hwnd, $PID, [int[]]@())
     $afterSkipSnap = $win32::GetSnapshotWithOwner($hwnd)
-    $preservedExt = ($skipRes.Action -ceq 'skipped_external_owner') -and (-not $skipRes.ClearedVerified) -and ($afterSkipSnap.FormatCount -gt 0)
-    Record-SmokeCheck -Name 'external_owner_preserved_by_conditional_clear' -Passed $preservedExt -Meta @{
+    $preservedExt = [string]::Equals($afterSkipSnap.Text, $externalSentinel, [System.StringComparison]::Ordinal) -and
+        ($afterSkipSnap.Sequence -eq $externalSnap.Sequence) -and ($afterSkipSnap.OwnerPid -eq $externalSnap.OwnerPid) -and
+        ($afterSkipSnap.OwnerHwndHex -ceq $externalSnap.OwnerHwndHex) -and ($afterSkipSnap.FormatCount -eq $externalSnap.FormatCount)
+    $skipOk = ($skipRes.Action -ceq 'skipped_external_owner') -and (-not $skipRes.ClearedVerified) -and
+        ($skipRes.ObservedOwnerPid -eq $childProc.Id) -and ($skipRes.SequenceAfter -eq $externalSnap.Sequence)
+    Record-SmokeCheck -Name 'external_owner_preserved_by_conditional_clear' -Passed ($ownerChanged -and $sequenceChanged -and $skipOk -and $preservedExt) -Meta @{
         action        = [string]$skipRes.Action
         observed_pid  = [int]$skipRes.ObservedOwnerPid
         preserved_fmt = [int]$afterSkipSnap.FormatCount
+        owner_changed = $ownerChanged
+        sequence_changed = $sequenceChanged
+        exact_data_preserved = $preservedExt
     }
 
     $childProc.StandardInput.WriteLine('CLEANUP_AND_EXIT')
     $childProc.StandardInput.Flush()
-    if (-not $childProc.WaitForExit($smokeChildTimeoutMs)) { try { $childProc.Kill($true) } catch {} }
+    if (-not $childProc.WaitForExit($smokeChildTimeoutMs)) { throw 'CHILD_EXIT_TIMEOUT' }
+    if ($childProc.ExitCode -ne 0) { throw "CHILD_EXIT_NONZERO:$($childProc.ExitCode)" }
 
     $null = $win32::SetTextWithOwner($hwnd, $syntheticSentinel)
     $clrRes = $win32::ClearIfExpectedWithOwner($hwnd, $PID, [int[]]@())
     $finalSnap = $win32::GetSnapshotWithOwner($hwnd)
     $clrOk = ($clrRes.Action -ceq 'cleared_and_verified') -and $clrRes.ClearedVerified -and ($clrRes.FormatCountAfter -eq 0) -and (-not $clrRes.HasUnicodeAfter) -and ($finalSnap.FormatCount -eq 0) -and (-not $finalSnap.HasUnicodeText) -and ($null -eq $finalSnap.Text)
+    if ($clrOk) {
+        $win32::DestroyOwnerWindow($hwnd)
+        $hwnd = [IntPtr]::Zero
+    }
     Record-SmokeCheck -Name 'owned_clear_verifies_zero_formats_and_destroy_hwnd' -Passed $clrOk -Meta @{
         action       = [string]$clrRes.Action
         format_after = [int]$finalSnap.FormatCount
         has_unicode  = [bool]$finalSnap.HasUnicodeText
+        owner_destroyed = ($hwnd -eq [IntPtr]::Zero)
+        child_exit = 0
     }
 } finally {
-    if ($null -ne $childProc -and (-not $childProc.HasExited)) {
-        try { $childProc.Kill($true) } catch {}
+    if ($null -ne $childProc) {
+        try {
+            if (-not $childProc.HasExited) {
+                $childProc.StandardInput.Close()
+                if (-not $childProc.WaitForExit($smokeChildTimeoutMs)) {
+                    $childProc.Kill($true)
+                    [void]$childProc.WaitForExit($smokeChildTimeoutMs)
+                }
+            }
+        } finally {
+            $childProc.Dispose()
+        }
     }
     if ($hwnd -ne [IntPtr]::Zero) {
         try {

@@ -174,7 +174,7 @@ async page => {
       escapedCount: 0,
       pendingReqs: new Set(),
       keptActive: true,
-      abortedReqs: new WeakSet(),
+      abortStartedReqs: new WeakSet(),
     };
     ctx.on('request', req => {
       if (isVietqrRequest(req)) {
@@ -185,37 +185,30 @@ async page => {
     ctx.on('requestfinished', req => {
       if (isVietqrRequest(req)) {
         guard.pendingReqs.delete(req);
-        if (!guard.abortedReqs.has(req)) {
-          guard.escapedCount++;
-        }
+        guard.escapedCount++;
       }
     });
     ctx.on('requestfailed', req => {
-      if (isVietqrRequest(req)) {
+      if (isVietqrRequest(req) && !guard.abortStartedReqs.has(req)) {
         guard.pendingReqs.delete(req);
-        if (!guard.abortedReqs.has(req)) {
-          guard.escapedCount++;
-        }
+        guard.escapedCount++;
       }
     });
     await ctx.route(VIETQR_ROUTE_PATTERN, async route => {
       const req = (route && typeof route.request === 'function') ? route.request() : null;
       if (req) {
+        guard.abortStartedReqs.add(req);
         guard.pendingReqs.add(req);
       }
       try {
         await route.abort();
-        if (req) {
-          guard.abortedReqs.add(req);
-          guard.pendingReqs.delete(req);
-        }
         guard.routeAbortCount++;
       } catch (_) {
         guard.abortFailedCount++;
+      } finally {
         if (req) {
           guard.pendingReqs.delete(req);
         }
-        guard.escapedCount++;
       }
     });
     ctx[VIETQR_GUARD_SYM] = guard;
@@ -522,13 +515,6 @@ async page => {
         throw new Error('Guest A own-fee mismatch: expected due=100000, paid=0, outstanding=100000');
       }
 
-      if (guestGuard.escapedCount > 0 || guestGuard.abortFailedCount > 0) {
-        throw new Error('VietQR request escaped context route block or abort failed');
-      }
-      if (guestGuard.routeAbortCount < 1) {
-        throw new Error('Expected at least one aborted https://img.vietqr.io/** request');
-      }
-
       const bankRe = new RegExp(`Ngân hàng\\s+${escapeRegex(EXPECTED_RECEIVER.bank_code)}\\s+Số tài khoản`);
       const acctRe = new RegExp(`Số tài khoản\\s+${escapeRegex(EXPECTED_RECEIVER.account_number)}\\s+Chủ tài khoản`);
       const nameRe = new RegExp(`Chủ tài khoản\\s+${escapeRegex(EXPECTED_RECEIVER.account_name)}\\s+Số tiền`);
@@ -586,7 +572,7 @@ async page => {
       };
     }
 
-    // STEP === 'guest_copy_reference': NO navigation; verify persistent context route stayed active
+    // Keep the fee document through the second copy and verify the context route is still active.
     const guestStep2Guard = await ensureGuestContextVietqrGuard(true);
     if (guestStep2Guard.escapedCount > 0) {
       throw new Error('VietQR request escaped context route block before guest_copy_reference');
@@ -624,6 +610,9 @@ async page => {
     );
 
     const docOriginFinal = await assertGuestStep2Continuity();
+    // Retire the fee document before collecting the final counters. The route stays active through CLI close.
+    await page.goto('about:blank', { waitUntil: 'load', timeout: 10000 });
+    if (page.url() !== 'about:blank') throw new Error('Fee document did not retire to about:blank');
     const step2VietqrBlock = await finalizeGuestVietqrBlock(guestStep2Guard, false);
     return {
       ok: true,
