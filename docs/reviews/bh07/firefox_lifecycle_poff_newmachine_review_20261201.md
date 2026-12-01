@@ -1,5 +1,7 @@
 # Review độc lập ghi nhận Firefox lifecycle hai pha `pref_off` trên máy mới — 01/12/2026
 
+**Vòng 2 tại `7a77e9e` — Chưa đạt trong phạm vi ghi nhận mục 7–8.** PO1 và PO2 còn mở ở mức P2. Receipt r2/r3 ghi PASS local, exit 0.
+
 ## Phạm vi và SHA
 
 Codex đối chiếu mục 7 tại `27134763a7e863119ab7b626a9c9261b680d4a01` (`firefox-r2`, invocation `ffa0295074dc`) và mục 8 tại `42515fd51c889710e766696405218f16b19a55df` (`firefox-r3`, invocation `c3e55e72502e`). Kiểm trên nhánh `feat/bh07-completion-local`, HEAD `4617adaa4cc166a1db96f0e815fcb9b178944929`. Hai mục giống bản tại `42515fd`. Điều phối viên chạy cả hai lượt. Đây là review độc lập hồ sơ của hai lượt local, còn QA runtime độc lập chưa thực hiện. Build profile ghi source `7a03068`. Mục 6 tại `06185c5` là mốc đối chiếu cùng máy, build và stack. [Mục 7–8](machine_handoff_20261201.md#L75) · [Review mục 6](firefox_lifecycle_2p_newmachine_review_20261201.md#L90)
@@ -41,3 +43,30 @@ Codex đối chiếu mục 7 tại `27134763a7e863119ab7b626a9c9261b680d4a01` (`
 - Chưa kiểm trực tiếp actor của audit, hàng Auth hoặc sự kiện Auth cụ thể tạo delta sequence. So sánh thí nghiệm 30/11 dùng hồ sơ đã lưu. Full V2/BH-07/V8 vẫn chưa nghiệm thu.
 
 **Chưa đạt trong phạm vi ghi nhận mục 7–8 tại `4617ada`. Hai receipt xác nhận PASS local. Có 0 P0, 0 P1 và 2 P2.**
+
+## Vòng 2 (7a77e9e)
+
+| Lệnh hoặc phép kiểm tự chạy | Kết quả |
+|---|---|
+| `git status --short --branch`, `git log -4 --oneline`, `git diff --name-status 4617ada 7a77e9e`, `git diff 4617ada 7a77e9e -- docs/reviews/bh07/machine_handoff_20261201.md` và `git diff --check` cho cùng delta bàn giao | HEAD `7a77e9e` trên `feat/bh07-completion-local`. Commit thêm review vòng 1 và sửa hai đoạn ở mục 8. `diff --check` exit 0. |
+| `python -I -c` đọc receipt r2/r3 và `occluder.json`, so byte ba bản bằng `git show 7a77e9e:<path>` và tính SHA-256 | `occluder.json` thô, bản giao và blob Git trùng byte. Hash script che khớp `6b74de765904…`. Cả hai receipt ghi PASS/0 cùng phiên và hai gate PASS/0. r2 có 33/33 mẫu không che. r3 có 33/33 mẫu foreground trong cây Firefox, mỗi mẫu có đúng một cửa sổ Firefox đang hiển thị với một cửa sổ che và tỉ lệ che hình học 1.0. Hai precheck r3 ghi `WINDOW_OCCLUDED`, `passed=false`, `enforced=false`. |
+| `python -I -c` đối chiếu mốc thời gian r3 và hồ sơ A/B/C ngày 30/11, băm blob config của C và so với `pref-invocations.json` | `started_utc` của occluder đi trước lúc bắt đầu receipt 0,877695 s. Mốc ghi đã thoát đi sau lúc kết thúc receipt 0,247132 s. Ngày 30/11, nhóm A có 6/6 FAIL và phát hiện che trong probe, nhóm B có 2/2 PASS. Nhóm C có 2/2 FAIL với pref `true` tường minh và 2/2 PASS với pref `false`, một mẫu `after_open` cho mỗi ca. |
+| `git diff --exit-code 42515fd 7a77e9e` cho hai harness và hai thư mục evidence, đọc nhánh precheck, wrapper r3 và timer WinForms | Delta các file đối chiếu rỗng, exit 0. Xác nhận điều kiện guard chặn driver, vị trí `Start-Sleep 3`, điều kiện gọi `Stop-Process` và callback timer 900 s. |
+
+### Trạng thái PO1 và PO2
+
+| ID | Mức | Trạng thái và phần cần sửa |
+|---|---|---|
+| PO1 | P2 | **Còn mở.** Đoạn so sánh đã tách đúng 6/6 FAIL tracking mặc định và 2/2 FAIL pref `true` tường minh, kèm phạm vi lấy mẫu và khác biệt giữa probe input với lifecycle. Câu “mode đó sẽ dừng `PRECONDITION_FAILED` theo thiết kế” vẫn thiếu điều kiện phát hiện che ở precheck. Nếu che chỉ xuất hiện sau khi precheck qua, guard có thể ghi `RUN_INVALID_OCCLUDED`. Nêu rằng với mẫu `after_open` đầy đủ ghi `WINDOW_OCCLUDED` như trong r3, mode `precondition` sẽ chặn driver và ghi `PRECONDITION_FAILED`. [Bàn giao](machine_handoff_20261201.md#L87) · [Nhánh precheck](../../../scripts/bh07_browser/firefox_headed_guarded_twophase.ps1#L2107) · [Thứ tự verdict](../../../scripts/bh07_browser/firefox_headed_guarded_twophase.ps1#L2703) |
+| PO2 | P2 | **Còn mở.** Cách ghi khoảng đợi 3 s, mốc khoảng 0,9 s và timer WinForms 900 s khớp hồ sơ. Receipt xác nhận độ che 1.0 tại 33 thời điểm, trong khi câu PASS mở mục vẫn ghi “khi Firefox bị che hoàn toàn” thiếu giới hạn thời điểm. Gắn kết luận che hình học với 33 mẫu ngay trong câu PASS và câu tóm tắt. Cụm “đã thoát sau khi wrapper dừng bằng đúng PID” còn khẳng định nhánh dừng đã chạy. `occluder.json` ghi cùng tiến trình còn sống ở hai đầu lượt harness và `stopped_exited=true` ở bước kiểm cuối của occluder. Wrapper chỉ gọi `Stop-Process -Id $occ.Id` nếu tiến trình vẫn sống khi vào `finally`. Ghi trạng thái đã thoát theo JSON và mô tả lệnh theo điều kiện trong wrapper. [Bàn giao](machine_handoff_20261201.md#L84) · [JSON occluder](machine_newsetup_20261201_evidence/occluder_r3.json) · [Wrapper](machine_newsetup_20261201_evidence/run_2p_nm_poff_occl_r3.ps1#L25) |
+
+### Phát hiện mới
+
+Không mở ID mới. Các câu cần thu hẹp đã ghi trong PO1/PO2. Cách mô tả r3 phù hợp với giả thuyết tracking góp phần nằm trong phạm vi đối chiếu hồ sơ. Kết luận nhân quả cần đối chứng trực tiếp và xác minh pref có hiệu lực.
+
+### NOT RUN
+
+- Chưa chạy lại Firefox/Playwright, harness, controls, occluder, Docker, HTTP live, SQL, fixture hay Flutter build/analyze/test. Review kiểm hồ sơ do điều phối viên tạo. QA runtime độc lập và nghiệm thu toàn V2/BH-07/V8 vẫn chưa thực hiện.
+- Chưa đọc pref có hiệu lực trong Firefox, chạy đối chứng Firefox mặc định bị che trên máy mới, đo che giữa các mẫu hoặc xác định trực tiếp PID của cửa sổ che. Chưa xác minh lệnh `Stop-Process` thực sự được gọi ở r3. Các giới hạn NOT RUN còn lại của vòng 1 tiếp tục áp dụng.
+
+**Chưa đạt trong phạm vi ghi nhận mục 7–8 tại `7a77e9e` — còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).**
