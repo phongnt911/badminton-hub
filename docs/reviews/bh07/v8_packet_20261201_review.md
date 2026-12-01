@@ -1,6 +1,6 @@
 # Review độc lập tài liệu BH-07/V8 ngày 01/12/2026
 
-**Kết luận hiện hành — Vòng 3 (`831b12d`).** Chưa đạt trong phạm vi docs. Còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).
+**Kết luận hiện hành — Vòng 4 (`491b4ce`).** Đạt trong phạm vi docs. Còn mở 0 phát hiện (0 P0, 0 P1, 0 P2).
 
 ## Phạm vi và SHA
 
@@ -127,3 +127,14 @@ VP1, VP3, VP7 và VP10 giữ trạng thái đóng từ vòng 2.
 - Chưa chạy kết nối API hay matrix Android từ emulator. Phần coverage V2b còn thiếu, V3 managed backup/PITR/offsite, V5 release/restore và V7 load/pilot giữ trạng thái kỹ thuật hiện có. V6 ngoài phạm vi. V8 và các quyết định owner chưa hoàn tất.
 
 **Chưa đạt trong phạm vi docs tại `831b12d` — còn mở 2 phát hiện (0 P0, 0 P1, 2 P2).**
+
+## Vòng 4 (491b4ce)
+
+Trên nhánh `feat/bh07-completion-local`, đối chiếu VP5 và VP12 trong diff `831b12d..491b4ce` của ma trận và bảng quyết định 01/12. Diff có 5 dòng thêm, 5 dòng bỏ. `git diff --check` sạch. Blob review AGY được dẫn tại `491b4ce` trùng với bản lưu ở `c57cb08`.
+
+- **VP5 (P2) — Đóng.** Đầu ma trận, hàng V2 và bảng 01/12 thống nhất AGY vòng 2 Đạt trong phạm vi các bản sửa trực tiếp của Codex và đính chính AR2. Đầu ma trận và bảng nêu đúng trình tự: AGY vòng 1 review delta `1f8825f..91b540c`, Chưa đạt với 2 P2. Điều phối viên đính chính AR2 tại `2dbefb2`. Codex sửa control AR1 tại `d19c7b9`. AGY vòng 2 đóng cả hai, còn 0 phát hiện mở. Phạm vi độc lập của AGY loại trừ phần AGY tự viết trước `1f8825f`. Tên model đã được bỏ. r9 vẫn là runtime do điều phối viên chạy tại `91b540c` và chưa có QA runtime độc lập. [Ma trận:1](bh07_completion_status_20261110.md#L1) · [Ma trận:27](bh07_completion_status_20261110.md#L27) · [Bảng 01/12:10](bh07_v8_risk_decision_packet_20261201.md#L10) · [AGY vòng 2](firefox_os_clipboard_review_agy_20261201.md#L85) · [Bàn giao r9](firefox_os_clipboard_handoff_20261201.md#L234)
+- **VP12 (P2) — Đóng.** Đầu ma trận và hai chỗ trong bảng 01/12 giới hạn kết quả Android ở bước chuẩn bị và mở app tới màn hình Khách. Mục 9 và script ghi APK debug cấu hình cho stack local, cài lên emulator và đặt `adb reverse`. Ảnh khớp UI Khách. Script chưa kiểm request/response API từ emulator. Hai tài liệu giữ kết nối API là chưa xác minh và matrix Android là chưa chạy. [Ma trận:1](bh07_completion_status_20261110.md#L1) · [Bảng 01/12:11](bh07_v8_risk_decision_packet_20261201.md#L11) · [Bảng 01/12:26](bh07_v8_risk_decision_packet_20261201.md#L26) · [Bàn giao:93](machine_handoff_20261201.md#L93) · [Script](machine_newsetup_20261201_evidence/android_app_build_install.ps1) · [Ảnh màn hình](machine_newsetup_20261201_evidence/android_emulator_guest_launch.png)
+
+Không phát hiện nội dung mới vượt nguồn trong delta hai tài liệu. Vòng 4 chỉ đối chiếu hồ sơ. Runtime Firefox và Android chưa chạy lại trong vòng này. Toàn bộ V2/BH-07/V8 vẫn chưa nghiệm thu.
+
+**Đạt trong phạm vi docs tại `491b4ce` — còn mở 0 phát hiện (0 P0, 0 P1, 0 P2).**
