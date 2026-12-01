@@ -245,3 +245,14 @@ pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard.ps1 -Mode
 ## Sửa tài liệu sau review AGY (AR2, 01/12/2026)
 
 Điều phối viên sửa câu chữ r9 theo AR2 của [review AGY](firefox_os_clipboard_review_agy_20261201.md): `cohost_copy` không quét canary sink; quét canary chỉ có ở `guest_qr` (`private_canary_scan_performed=true`, 0 khớp); chú thích đầu script r9 là kế thừa từ mẫu r1. AR1 (control OC14) giao Codex sửa trực tiếp.
+
+## Codex sửa trực tiếp AR1
+
+- OC14 thêm ca `stuck`, giữ `fulfill()` pending suốt vòng chờ và đòi đúng `VIETQR_ROUTE_COUNTERS_INCOMPLETE`. Điểm đọc bộ đếm chỉ được gắn vào bản driver trong bộ nhớ của probe. Khi `fulfill()` đang chờ, bộ đếm phải bằng `0`. Mutant dời phép tăng lên trước `await route.fulfill(...)` phải bị bắt tại chính kiểm tra này với giá trị thực tế `1`, kỳ vọng `0`.
+- Codex tự kiểm bằng Node v24.21.0 với probe trích từ OC14 và driver `guest_copy_account` dựng từ template. Probe cũ lọt mutant. Probe đã sửa in `OC14_FULFILL_AWAIT_AND_FALLBACK_OK` và từ chối bản driver mutant ở kiểm tra bộ đếm. Bộ controls PowerShell đầy đủ còn **NOT RUN**.
+
+Điều phối viên chạy từ gốc repo và kiểm tra `failed_controls: 0` cùng kết quả PASS của `osclip_oc14_vietqr_fulfill_after_await_and_strict_counters`.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1
+```

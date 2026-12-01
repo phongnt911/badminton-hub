@@ -2878,9 +2878,15 @@ Write-Output 'OC13_METHOD_INVOCATION_PASS'
         $oc14Code = @'
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const fn1 = eval(`(${fs.readFileSync(process.argv[2], 'utf8')})`);
+const driverSource = fs.readFileSync(process.argv[2], 'utf8');
 
-async function runMode(outcome) {
+async function runMode(outcome, source = driverSource) {
+  // Observe the live counter through a read-only hook in the probe's in-memory driver.
+  let readFulfilledCount;
+  const observeFulfilledCount = read => { readFulfilledCount = read; };
+  const observedSource = source.replace('return guard;',
+    'observeFulfilledCount(() => guard.routeFulfilledCount); return guard;');
+  const fn1 = eval(`(${observedSource})`);
   let currentUrl = 'about:blank';
   let accountBtnClicked = false;
   let routeHandler = null;
@@ -2937,6 +2943,7 @@ async function runMode(outcome) {
           },
         });
         assert.equal(typeof releaseFulfill, 'function', 'local fulfillment must have started');
+        assert.equal(readFulfilledCount(), 0, 'OC14 fulfilled count while fulfill is pending');
         if (outcome !== 'reject') {
           const event = outcome === 'failed' ? 'requestfailed' : 'requestfinished';
           for (const h of listeners[event]) h(req);
@@ -2949,7 +2956,7 @@ async function runMode(outcome) {
     },
     on() {}, off() {},
     async waitForTimeout(ms) {
-      if (ms === 25) {
+      if (ms === 25 && outcome !== 'stuck') {
         // Complete the response only when finalization waits for the pending request.
         releaseFulfill();
         await routePromise;
@@ -2972,6 +2979,19 @@ assert.equal(okRes.vietqr_block.vietqr_fulfill_failed_count, 0);
 for (const outcome of ['reject', 'unrouted', 'failed']) {
   await assert.rejects(runMode(outcome), { message: 'VIETQR_ROUTE_FAILED' });
 }
+await assert.rejects(runMode('stuck'), { message: 'VIETQR_ROUTE_COUNTERS_INCOMPLETE' });
+
+const earlyIncrement = driverSource.replace(
+  /(await route\.fulfill\([\s\S]*?\);)\s+(guard\.routeFulfilledCount\+\+;)/,
+  '$2\n        $1',
+);
+await assert.rejects(runMode('stuck', earlyIncrement), {
+  code: 'ERR_ASSERTION',
+  actual: 1,
+  expected: 0,
+  message: /^OC14 fulfilled count while fulfill is pending/,
+});
+
 const realNow = Date.now;
 let now = realNow();
 Date.now = () => (now += 500);
