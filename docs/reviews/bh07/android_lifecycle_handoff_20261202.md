@@ -295,3 +295,7 @@ git diff --no-index -- "$runDir/before.json" "$runDir/after.json"
 ```
 
 Đọc `steps.step_a` và `ui_xml_parse_failures` trong receipt. Nếu chờ hết hạn, giữ nguyên mã cuối. Chẩn đoán `cat` chỉ được ghi nhận qua `UI_DUMP_FAILED`. Xác minh `cleanup.cleanup_ok`, `cleanup.ui_dump_verified_absent`, `cleanup.fixture_verified_absent` và việc khôi phục reverse. Đối chiếu dữ liệu public, schema, roles và sequences với baseline, ghi riêng thay đổi Auth refresh sequence nếu đã đăng nhập. Ghi các bước b–f theo chính verdict của lượt. AN12 P2 và nghiệm thu toàn V2 Android/BH-07/V8 vẫn mở.
+
+## 10. Runtime r5 sau bản sửa null-root (`05be8fe`)
+
+Điều phối viên chạy `-FixtureLabel android-r5 -Label android-lifecycle-r5` trên `emulator-5554`/`bh07_api36` (02/12, 04:51:47→04:52:15 UTC, khoảng 28 giây). Kết quả **FAIL**, `case_error=UI_WAIT_TIMEOUT` tại step a (`a_cold_start_and_login`); seed PASS, step b–f `NOT_RUN`. `ui_xml_parse_failures` rỗng, tức lỗi parse/null-root của r1–r4 không còn xuất hiện. Receipt không ghi selector nào hết hạn, nên điểm chờ cụ thể trong step a còn `UNKNOWN`. Cleanup OK (reverse khôi phục, dump vắng, fixture vắng), fingerprint DB trước/sau giống byte. Chưa chẩn đoán tiếp theo yêu cầu tạm dừng của chủ dự án. Android lifecycle vẫn chưa PASS; AN12 vẫn mở.
