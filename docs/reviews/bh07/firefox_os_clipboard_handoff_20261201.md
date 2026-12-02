@@ -25,7 +25,7 @@ Chủ dự án đã chốt ngày 01/12/2026 (trích nguyên văn):
 
 ## 2. Danh sách file bàn giao và SHA-256
 
-### 5 file thuộc gói bàn giao (sau Sửa vòng 2)
+### 5 file thuộc gói bàn giao (SHA-256 lịch sử tại vòng sửa 2 — xem SHA hiện hành ngay dưới bảng)
 
 | File | Mục đích | SHA-256 (từ output controls `30/30 PASS`) |
 | --- | --- | --- |
@@ -34,6 +34,15 @@ Chủ dự án đã chốt ngày 01/12/2026 (trích nguyên văn):
 | `scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1` | Script smoke Win32 clipboard độc lập dùng lại adapter từ harness (`-DryRun` & tổng hợp) | `26f19548ad339ab732369fb445d405ede7984adb71002acefbd25f84fa996d28` |
 | `scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1` | Bộ controls offline (`30/30 PASS`, seam C# `OC1`/`OC3`/`OC7`/`OC13` và 15 mutant `M1–M15`) | `770a385e5b4fa776884299e211bbaa85bd81acd31396b258c80c44ca698f136d` |
 | `docs/reviews/bh07/firefox_os_clipboard_handoff_20261201.md` | Tài liệu bàn giao Chờ review (Vòng sửa 2/2) | *(chính file này)* |
+
+**SHA-256 hiện hành** (sau các bản sửa trực tiếp của Codex, file cuối đổi ở `d19c7b9`; đính chính theo QA2 của [QA độc lập 02/12](firefox_independent_qa_20261202.md)):
+
+| File | SHA-256 |
+| --- | --- |
+| `scripts/bh07_browser/firefox_headed_os_clipboard.ps1` | `7872f58c03f9e45664774af8d09b245a3905396c57e1f2e0ec4a67a282611327` |
+| `scripts/bh07_browser/firefox_headed_os_clipboard_controls.ps1` | `538dbd2d7a905f6627719cbb51ca63904f94f49fa256a9e48229df7c48869312` |
+| `scripts/bh07_browser/web_copy_os_clipboard_scenario.js` | `bf726458f6da984c1acad94cdde4940882c3cc310608283c371c9f9b3ab35e2c` |
+| `scripts/bh07_browser/firefox_os_clipboard_win32_smoke.ps1` | `2818d07e9c8bf1530dcf06928e76159b9e8cec1f9ace49ee5058a7529ef5eca9` |
 
 ### File tái sử dụng giữ nguyên byte (SHA-256 tham chiếu từ controls)
 
