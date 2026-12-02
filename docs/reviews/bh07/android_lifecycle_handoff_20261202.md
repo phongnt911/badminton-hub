@@ -1,7 +1,7 @@
 # Bàn giao kỹ thuật: Harness kiểm thử vòng đời Android emulator (BH-07 V2 Giai đoạn 1 — Chờ review)
 
-- **Trạng thái** — Runtime emulator đến r3 chưa qua step a. Bản sửa tiếp theo mới kiểm tĩnh, xem mục 8. Toàn V2 Android/BH-07/V8 chưa nghiệm thu.
-- **Người triển khai** — AGY thực hiện vòng sửa 2/2. Codex sửa trực tiếp, không độc lập, sau vòng 3 và sau runtime r1–r3.
+- **Trạng thái** — Runtime r4 dừng tại step a với `UI_ADB_TIMEOUT`, cleanup đạt và fingerprint DB khớp. Bản sửa sau r4 mới kiểm tĩnh, xem mục 9. Toàn V2 Android/BH-07/V8 chưa nghiệm thu.
+- **Người triển khai** — AGY thực hiện vòng sửa 2/2. Codex sửa trực tiếp, không độc lập, sau vòng 3 và các lượt runtime đến r4.
 - **Nhánh và mốc lịch sử:**
   - Nhánh: `feat/bh07-completion-local`
   - Base trước giai đoạn 1 (lịch sử): `bd7ffed1f70f8d8ac6731af7cbc9e00651ba8620` (`bd7ffed`)
@@ -11,7 +11,7 @@
   - **Mốc bàn giao trước commit:** AGY giao bản sửa từ working tree trên `456508b`.
   - **Mốc AGY được review vòng 3:** `44af3a89f7daeaf591524dd0c82ceaa03af362f5` (`44af3a8`), parent `8f8ab20`. Commit này chứa đúng 5 file trong phạm vi. Bốn hash bên dưới là của mốc này, khớp `.build/android-review/controls_r2_44af3a8.log` (40/40, exit 0).
 - **Ngày cập nhật:** 2026-12-02
-- **Phạm vi lịch sử của AGY** — Năm file tại `44af3a8` được liệt kê ở mục 1. Bản sửa sau runtime nằm ở mục 8 và báo cáo review.
+- **Phạm vi lịch sử của AGY** — Năm file tại `44af3a8` được liệt kê ở mục 1. Các bản sửa sau runtime nằm ở mục 8–9 và báo cáo review.
 
 ---
 
@@ -249,7 +249,7 @@ Nếu mẫu Khách còn trên máy điều phối, kiểm parser trực tiếp. 
 pwsh -NoProfile -Command '. ./scripts/bh07_android/android_ui.ps1; (Parse-AndroidUiXml -XmlText ([IO.File]::ReadAllText((Join-Path (Get-Location).Path ".build/android-runtime/diag/native_dump.xml")))).NodeCount'
 ```
 
-**Mỗi lượt runtime phải dùng `-FixtureLabel` riêng.** Chọn một nhãn chưa dùng trong `android`, `android-r1` đến `android-r9`, kể cả khi lượt trước đã xác minh fixture vắng. Journal đã scrub và receipt cũ vẫn chặn seed lại cùng nhãn. Giữ các chứng từ đó để đối chiếu. Nếu hết nhãn, dừng trước khi gọi runner. Chạy một runner trên emulator, tắt watcher adb, chuẩn bị APK/manifest theo mục 7 và chụp fingerprint trước/sau theo runbook. Ví dụ dưới đây dùng `android-r4` nếu nhãn đó còn trống.
+**Mỗi lượt runtime phải dùng `-FixtureLabel` riêng.** Chọn một nhãn chưa dùng trong `android`, `android-r1` đến `android-r9`, kể cả khi lượt trước đã xác minh fixture vắng. Journal đã scrub và receipt cũ vẫn chặn seed lại cùng nhãn. Giữ các chứng từ đó để đối chiếu. Nếu hết nhãn, dừng trước khi gọi runner. Chạy một runner trên emulator, tắt watcher adb, chuẩn bị APK/manifest theo mục 7 và chụp fingerprint trước/sau theo runbook. `android-r4` đã dùng. Lệnh dưới đây là tham chiếu lịch sử, lệnh lượt tiếp theo nằm ở mục 9.
 
 ```powershell
 pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -FixtureLabel android-r4 -Label android-runtime-r4
@@ -260,3 +260,38 @@ pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -FixtureLab
 Kiểm `ui_xml_parse_failures` trong receipt nếu có retry hoặc lỗi parse. `artifact_path` tính từ gốc repo. File nằm tại `.build/bh07-android-lifecycle/private/run-<invocation>/ui-xml-<n>.xml` dưới ACL/mode riêng đã xác minh ở preflight và được ghi sau cleanup. Chỉ giữ bản dựng XML đã che trong `.build/` bị Git bỏ qua, kể cả khi retry thành công. Xóa các file chẩn đoán của lượt sau khi điều phối viên phân tích xong. Giữ receipt và journal đã scrub theo quy trình hiện có. `cleanup.ui_dump_verified_absent` vẫn chứng minh xóa file XML thô trên emulator. `artifact_error` có mã cố định nếu ghi hoặc kiểm che thất bại.
 
 **Cập nhật sau controls r4.** Codex sửa trực tiếp sau lượt 41/42 PASS của điều phối viên. XML bị cắt giữa giá trị thuộc tính trả `XML_UNEXPECTED_EOF`. Tài liệu thiếu phần tử gốc trả `XML_EMPTY` khi .NET báo `Root element is missing.` Hai mẫu này đã vào control đơn vị. Codex chạy lại 42/42 PASS (`failed_controls=0`, exit 0) và `-DryRun` trả exit 0, `ok=true`. Hai SHA-256 thay đổi so với log r4 là `android_ui` `9fd09838ced01b2a15d7a9be6941a29a7f1a74d1568bcea2144a7caa184a00b7` và `android_lifecycle_controls` `546663765cd6d990cfa890e479f2eb70acfbeb487f2a2e95d890d22507d33fa5`. Runtime emulator vẫn `NOT RUN` với bản sửa này.
+
+## 9. Sửa trực tiếp sau runtime r4
+
+Codex sửa trực tiếp trên working tree tại `135ad3d`. Runner chờ lại nếu `uiautomator` chưa có root hoặc thiếu xác nhận đúng path, giữ deadline gốc và dừng nếu hết giờ. Chẩn đoán `cat` bị chặn trước parser. Controls, DryRun và runtime emulator của bản sửa này còn `NOT RUN`. [Phân tích receipt r4 và luồng deadline](android_lifecycle_review_r1_20261202.md#sửa-trực-tiếp-nguyên-nhân-gốc-dump-null-root)
+
+Từ thư mục gốc repo, ghi log và exit code mỗi lệnh. Kỳ vọng 45 controls, `failed_controls=0` và DryRun `ok=true`, cả hai exit 0. Control tùy chọn `-WithPostgres` thêm một ca trên bảng tạm, tổng 46 khi chạy với stack local đã chuẩn bị.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -DryRun
+Get-FileHash -Algorithm SHA256 scripts/bh07_android/android_ui.ps1,scripts/bh07_android/android_lifecycle_run.ps1,scripts/bh07_android/android_lifecycle_controls.ps1,scripts/bh07_android/android_lifecycle_fixture.py
+# Tùy chọn với stack local đang chạy
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1 -WithPostgres
+```
+
+Khi controls và DryRun đạt, chạy một lượt trên `bh07_api36` với APK/manifest local theo mục 7 và tắt watcher adb. Ví dụ dùng `android-r5` nếu cả nhãn fixture và thư mục log còn trống. Nếu đã dùng, đổi cả hai sang lượt chưa dùng trong phạm vi mục 8.
+
+```powershell
+$runDir = '.build/android-runtime/r5'
+$fingerprint = 'docs/reviews/bh07/machine_handoff_20261201_tools/db_fingerprint.py'
+New-Item -ItemType Directory -Path $runDir -ErrorAction Stop | Out-Null
+python -I $fingerprint "$runDir/before.json"
+if ($LASTEXITCODE -ne 0) { throw 'Baseline fingerprint failed' }
+try {
+    pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -FixtureLabel android-r5 -Label android-lifecycle-r5 | Tee-Object -FilePath "$runDir/run.log"
+    $runtimeExit = $LASTEXITCODE
+} finally {
+    python -I $fingerprint "$runDir/after.json"
+    if ($LASTEXITCODE -ne 0) { throw 'Final fingerprint failed' }
+}
+"runtime_exit=$runtimeExit"
+git diff --no-index -- "$runDir/before.json" "$runDir/after.json"
+```
+
+Đọc `steps.step_a` và `ui_xml_parse_failures` trong receipt. Nếu chờ hết hạn, giữ nguyên mã cuối. Chẩn đoán `cat` chỉ được ghi nhận qua `UI_DUMP_FAILED`. Xác minh `cleanup.cleanup_ok`, `cleanup.ui_dump_verified_absent`, `cleanup.fixture_verified_absent` và việc khôi phục reverse. Đối chiếu dữ liệu public, schema, roles và sequences với baseline, ghi riêng thay đổi Auth refresh sequence nếu đã đăng nhập. Ghi các bước b–f theo chính verdict của lượt. AN12 P2 và nghiệm thu toàn V2 Android/BH-07/V8 vẫn mở.

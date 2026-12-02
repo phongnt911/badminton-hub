@@ -1067,6 +1067,9 @@ function New-MockAndroidAppHarness {
             return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         }
         if ($sub -ceq 'exec-out') {
+            if ($FullArgs[3] -ceq 'cat' -and -not $state.DeviceFiles.Contains($FullArgs[4])) {
+                return [pscustomobject]@{ ExitCode = 0; StdOut = "cat: $($FullArgs[4]): No such file or directory"; StdErr = '' }
+            }
             if ($state.OfflineSubmitted) {
                 $state.OfflineErrorDumpsAfterSubmit++
                 if ($state.LateOfflineFakeSuccess -and $state.OfflineErrorDumpsAfterSubmit -ge 2) {
@@ -1126,7 +1129,7 @@ function New-MockAndroidAppHarness {
             }
             if ($shCmd -ceq 'rm') {
                 $rmTarget = if ($FullArgs.Count -ge 6) { [string]$FullArgs[5] } else { '' }
-                if ($state.FailDumpCleanup) {
+                if ($state.FailDumpCleanup -and $ActionTag -ceq 'ui-dump-rm') {
                     return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'rm denied' }
                 }
                 [void]$state.DeviceFiles.Remove($rmTarget)
@@ -1442,7 +1445,8 @@ try {
         $script:pollAttempts = 0
         $waitOk = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 2000 -PollIntervalMs 50 -WaitTag 'ready' -SleepBlock ({ param($m) }) -InjectedAdbRunner ({
             param($fa, $t, $tag)
-            if ($fa[2] -ceq 'shell' -and $fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' } }
+            if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+            if ($fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' } }
             $script:pollAttempts++
             $label = if ($script:pollAttempts -ge 3) { 'READY_NOW' } else { 'LOADING' }
             return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc $label -Bounds '[0,0][100,100]'))); StdErr = '' }
@@ -1457,7 +1461,8 @@ try {
         try {
             $null = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 2000 -PollIntervalMs 50 -WaitTag 'offline' -ForbiddenTag 'fake_ok' -SleepBlock ({ param($m) }) -InjectedAdbRunner ({
                 param($fa, $t, $tag)
-                if ($fa[2] -ceq 'shell' -and $fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' } }
+                if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                if ($fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' } }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'Đã kết thúc' -Bounds '[0,0][100,100]'))); StdErr = '' }
             }) -ForbiddenCondition ({
                 param($t)
@@ -1472,7 +1477,8 @@ try {
         try {
             $null = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 150 -PollIntervalMs 50 -WaitTag 'never' -InjectedAdbRunner ({
                 param($fa, $t, $tag)
-                if ($fa[2] -ceq 'shell' -and $fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' } }
+                if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                if ($fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' } }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'STILL_WAITING' -Bounds '[0,0][100,100]'))); StdErr = '' }
             }) -Condition ({ param($t) $false })
         } catch {
@@ -1499,9 +1505,8 @@ try {
                     if ($timeout -gt ($deadline - $clock.Now).TotalMilliseconds) {
                         throw 'ADB timeout exceeds original deadline'
                     }
-                    if ($tag -ceq 'uiautomator-dump') {
-                        return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
-                    }
+                    if ($argv[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                    if ($tag -ceq 'uiautomator-dump') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($argv[5])"; StdErr = '' } }
                     $clock.Reads++
                     if ($clock.Reads -eq 2 -and $mode -ceq 'adb_timeout_after_parse') {
                         return [pscustomobject]@{ TimedOut = $true }
@@ -1533,6 +1538,101 @@ try {
             } else {
                 Assert-Equal $clock.Conditions 0 "Failed samples and forbidden state cannot satisfy the wait"
             }
+        }
+    }
+
+    Invoke-Control 'android_ui_dump_not_ready_retry_and_deadline' {
+        foreach ($mode in @('recovery', 'persistent', 'deadline_after_null_root', 'deadline_without_sample')) {
+            $clock = @{ Now = [datetime]'2026-12-02T00:00:00Z'; Dumps = 0; Reads = 0; Conditions = 0; FileExists = $true }
+            $deadline = $clock.Now.AddMilliseconds(120)
+            $waitArgs = @{
+                AdbExe = 'mock-adb'
+                DeviceSerial = 'emulator-5554'
+                DeadlineUtc = $deadline
+                PollIntervalMs = 50
+                UtcNowBlock = { $clock.Now }.GetNewClosure()
+                SleepBlock = { param($ms) $clock.Now = $clock.Now.AddMilliseconds($ms) }.GetNewClosure()
+                Condition = { param($tree) $clock.Conditions++; return ($tree.NodeCount -eq 0) }.GetNewClosure()
+                InjectedAdbRunner = {
+                    param($argv, $timeout, $tag)
+                    Assert-True ($timeout -gt 0 -and $timeout -le ($deadline - $clock.Now).TotalMilliseconds) 'ADB uses the remaining wait budget'
+                    if ($argv[3] -ceq 'rm') {
+                        $clock.FileExists = $false
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                    }
+                    if ($tag -ceq 'uiautomator-dump') {
+                        Assert-True (-not $clock.FileExists) 'Old hierarchy removed before dump'
+                        $clock.Dumps++
+                        if ($mode -ceq 'deadline_without_sample' -or ($mode -ceq 'deadline_after_null_root' -and $clock.Dumps -eq 2)) {
+                            $clock.Now = $clock.Now.AddMilliseconds($timeout)
+                            return [pscustomobject]@{ TimedOut = $true }
+                        }
+                        if ($clock.Dumps -eq 1 -or $mode -ceq 'persistent') {
+                            return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = 'ERROR: null root node returned by UiTestAutomationBridge.' }
+                        }
+                        $clock.FileExists = $true
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($argv[5])"; StdErr = '' }
+                    }
+                    $clock.Reads++
+                    Assert-True $clock.FileExists 'Only a generated hierarchy reaches cat'
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = '<hierarchy/>'; StdErr = '' }
+                }.GetNewClosure()
+            }
+            $result = $null
+            $code = ''
+            try { $result = Wait-AndroidUiCondition @waitArgs }
+            catch { $code = Get-AndroidUiErrorCode -Exception $_.Exception }
+            if ($mode -ceq 'recovery') {
+                Assert-Equal $code '' 'Recovered after null root'
+                Assert-True $result.Result 'Fresh dump satisfied the condition'
+                Assert-Equal $clock.Dumps 2 'Retried once'
+                Assert-Equal $clock.Reads 1 'Read only the successful dump'
+                Assert-Equal $clock.Conditions 1 'Evaluated only the successful dump'
+            } else {
+                $expectedCode = if ($mode -ceq 'deadline_without_sample') { 'UI_WAIT_TIMEOUT' } else { 'UI_DUMP_NOT_READY' }
+                $expectedDumps = @{ persistent = 3; deadline_after_null_root = 2; deadline_without_sample = 1 }
+                Assert-Equal $code $expectedCode "Fail-closed code for $mode"
+                Assert-Equal $clock.Dumps $expectedDumps[$mode] "No dump started after deadline for $mode"
+                Assert-Equal $clock.Now $deadline "Original deadline used for $mode"
+                Assert-Equal $clock.Reads 0 'Did not read an unconfirmed dump'
+                Assert-Equal $clock.Conditions 0 'Did not evaluate a missing hierarchy'
+            }
+        }
+    }
+
+    Invoke-Control 'android_ui_dump_rejects_wrong_path_and_cat_diagnostic' {
+        $previousDiagnostics = $script:AndroidUiXmlFailures
+        $script:AndroidUiXmlFailures = [System.Collections.Generic.List[object]]::new()
+        try {
+            foreach ($mode in @('missing_confirmation', 'wrong_path', 'stderr_error', 'missing_file', 'non_xml')) {
+                $seen = @{ Reads = 0 }
+                $adb = {
+                    param($argv, $timeout, $tag)
+                    if ($argv[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                    if ($tag -ceq 'uiautomator-dump') {
+                        $confirmation = switch ($mode) {
+                            'missing_confirmation' { '' }
+                            'wrong_path' { "UI hierarchy dumped to: $($argv[5]).old" }
+                            default { "UI hierarchy dumped to: $($argv[5])`r`n" }
+                        }
+                        $stderr = if ($mode -ceq 'stderr_error') { 'ERROR: Unable to write UI hierarchy.' } else { '' }
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = $confirmation; StdErr = $stderr }
+                    }
+                    $seen.Reads++
+                    $output = if ($mode -ceq 'missing_file') { "cat: $($argv[4]): No such file or directory" } else { "$([char]0xFEFF)`t diagnostic" }
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = $output; StdErr = '' }
+                }.GetNewClosure()
+                $code = ''
+                try { $null = Get-AndroidUiDump -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -InjectedAdbRunner $adb }
+                catch { $code = Get-AndroidUiErrorCode -Exception $_.Exception }
+                $expectedCode = if ($mode -in @('missing_confirmation', 'wrong_path')) { 'UI_DUMP_NOT_READY' } else { 'UI_DUMP_FAILED' }
+                $expectedReads = if ($mode -in @('missing_file', 'non_xml')) { 1 } else { 0 }
+                Assert-Equal $code $expectedCode "Rejects invalid ADB output for $mode"
+                Assert-Equal $seen.Reads $expectedReads "Only reads this run's confirmed path for $mode"
+                Assert-Equal $script:AndroidUiXmlFailures.Count 0 "No parser diagnostic for $mode"
+            }
+        } finally {
+            $script:AndroidUiXmlFailures = $previousDiagnostics
         }
     }
 
@@ -1761,6 +1861,9 @@ try {
         $injectedAt = [System.Collections.Generic.HashSet[int]]::new()
         $adb = {
             param($argv, $timeout, $tag)
+            if ($tag -ceq 'uiautomator-dump' -and $mock.State.Screen -ceq 'guest_home' -and $injectedAt.Add(0)) {
+                return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = 'ERROR: null root node returned by UiTestAutomationBridge.' }
+            }
             $res = & $mock.AdbRunner $argv $timeout $tag
             $typed = $mock.State.TypedInputs.Count
             if ($tag -ceq 'uiautomator-read' -and $mock.State.Screen -ceq 'auth_login' -and
@@ -1771,11 +1874,12 @@ try {
         }.GetNewClosure()
 
         $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-xml-parse' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail $email -OwnerPassword $password -StepTimeoutMs 5000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $adb -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
-        Assert-Equal $res.ExitCode 0 "Step a recovered from malformed XML at both login reads"
+        Assert-Equal $res.ExitCode 0 "Step a recovered from null root at launch and malformed XML at both login reads"
+        Assert-True ($injectedAt.Contains(0)) 'Cold-start null root was injected'
         Assert-True $res.Receipt.cleanup.ui_dump_verified_absent "Native dump cleanup is still required"
         $receiptText = [System.IO.File]::ReadAllText((Join-Path $ws.Root $res.Receipt.receipt_path))
         $receipt = $receiptText | ConvertFrom-Json -AsHashtable
-        Assert-Equal $receipt.ui_xml_parse_failures.Count 2 "Two failed samples recorded"
+        Assert-Equal $receipt.ui_xml_parse_failures.Count 2 "Only the two malformed XML samples recorded"
         Assert-Equal $receipt.ui_xml_parse_failures[0].wait_tag 'login_password_field' "Direct password field dump retried"
         Assert-Equal $receipt.ui_xml_parse_failures[1].wait_tag 'login_submit_button' "Scroll lookup retried without consuming a swipe"
         foreach ($diag in $receipt.ui_xml_parse_failures) {
@@ -1873,15 +1977,43 @@ try {
         Assert-Equal ([regex]::Matches($getDumpAst.Extent.Text, $m6Pat)).Count 2 "Exact two post-dump deadline checks (post-cat and post-parse)"
         $m6Text = ($getDumpAst.Extent.Text -replace 'function\s+Get-AndroidUiDump', 'function Get-AndroidUiDumpMut6') -replace $m6Pat, ''
         . ([scriptblock]::Create($m6Text))
-        $m6Late = Get-AndroidUiDumpMut6 -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 100 -DeadlineUtc ([datetime]::UtcNow.AddMilliseconds(80)) -InjectedAdbRunner ({
+        $m6Clock = @{ Now = [datetime]'2026-12-02T00:00:00Z' }
+        $m6Late = Get-AndroidUiDumpMut6 -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 100 -DeadlineUtc ($m6Clock.Now.AddMilliseconds(80)) -UtcNowBlock ({ $m6Clock.Now }.GetNewClosure()) -InjectedAdbRunner ({
             param($fa, $t, $tag)
-            if ($fa[2] -ceq 'shell') {
-                return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
-            }
-            Start-Sleep -Milliseconds 130
+            if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+            if ($fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' } }
+            $m6Clock.Now = $m6Clock.Now.AddMilliseconds(130)
             return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'LATE_NODE' -Bounds '[0,0][100,100]'))); StdErr = '' }
-        })
+        }.GetNewClosure())
         Assert-Equal $m6Late.NodeCount 1 "Mutant M6 falsely accepted UI dump arriving past deadline"
+    }
+
+    Invoke-Control 'android_ui_dump_stderr_guard_kills_mutant' {
+        # Mutant M7: A valid-looking confirmation must never override a null root on stderr.
+        $tokens = $null; $errors = $null
+        $uiAst = [System.Management.Automation.Language.Parser]::ParseFile($uiLibPath, [ref]$tokens, [ref]$errors)
+        $getDumpAst = $uiAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-AndroidUiDump' }, $true)
+        $stderrPattern = '\$dumpRes\.StdErr\b'
+        Assert-Equal ([regex]::Matches($getDumpAst.Extent.Text, $stderrPattern)).Count 2 'Both dump error checks read stderr'
+        $m7Text = ($getDumpAst.Extent.Text -replace 'function\s+Get-AndroidUiDump', 'function Get-AndroidUiDumpMut7') -replace $stderrPattern, "''"
+        . ([scriptblock]::Create($m7Text))
+        $dumpArgs = @{
+            AdbExe = 'mock-adb'
+            DeviceSerial = 'emulator-5554'
+            InjectedAdbRunner = {
+                param($argv, $timeout, $tag)
+                if ($argv[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                if ($tag -ceq 'uiautomator-dump') {
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($argv[5])"; StdErr = 'ERROR: null root node returned by UiTestAutomationBridge.' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; StdOut = '<hierarchy/>'; StdErr = '' }
+            }
+        }
+        $stderrCode = ''
+        try { $null = Get-AndroidUiDump @dumpArgs }
+        catch { $stderrCode = Get-AndroidUiErrorCode -Exception $_.Exception }
+        Assert-Equal $stderrCode 'UI_DUMP_NOT_READY' 'Real guard rejects confirmed dump with null root on stderr'
+        Assert-Equal (Get-AndroidUiDumpMut7 @dumpArgs).NodeCount 0 'Mutant M7 falsely accepts the same dump'
     }
 
     Invoke-Control 'android_an1_scope_and_completed_extra_operation_check' {
@@ -2041,9 +2173,10 @@ try {
             $null = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 150 -PollIntervalMs 10 -WaitTag 'overtime' -SleepBlock ({ param($m) }) -InjectedAdbRunner ({
                 param($fa, $t, $tag)
                 [void]$seenTimeouts.Add($t)
+                if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
                 if ($fa[2] -ceq 'shell' -and $fa[3] -ceq 'uiautomator') {
                     Start-Sleep -Milliseconds 180
-                    return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' }
                 }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'MATCH_LATE' -Bounds '[0,0][100,100]'))); StdErr = '' }
             }.GetNewClosure()) -Condition ({
@@ -2386,6 +2519,8 @@ try {
             $null = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -DeadlineUtc ($waitStart.AddMilliseconds(25)) -PollIntervalMs 50 -WaitTag 'tight_wait' -InjectedAdbRunner ({
                 param($fa, $t, $tag)
                 [void]$waitTimeouts.Add($t)
+                if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                if ($fa[3] -ceq 'uiautomator') { return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' } }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'WAIT' -Bounds '[0,0][100,100]'))); StdErr = '' }
             }.GetNewClosure()) -Condition ({ param($t) $false })
         } catch {
@@ -2400,9 +2535,10 @@ try {
         try {
             $null = Find-AndroidUiNodeWithScroll -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -ExactContentDesc 'TARGET' -DeadlineUtc ($scrollStart.AddMilliseconds(40)) -TargetTag 'late_scroll' -InjectedAdbRunner ({
                 param($fa, $t, $tag)
-                if ($fa[2] -ceq 'shell') {
+                if ($fa[3] -ceq 'rm') { return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+                if ($fa[3] -ceq 'uiautomator') {
                     Start-Sleep -Milliseconds 50
-                    return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($fa[5])"; StdErr = '' }
                 }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'TARGET' -Bounds '[0,0][100,100]'))); StdErr = '' }
             })

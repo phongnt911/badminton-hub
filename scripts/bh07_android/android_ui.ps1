@@ -3,6 +3,7 @@
 # Never logs private values (passwords, raw XML, raw UUIDs, or secret inputs).
 
 $script:AndroidUiDumpDevicePath = '/data/local/tmp/bh07_ui_dump_default.xml'
+$script:AndroidUiDumpPathPattern = '\A/data/local/tmp/bh07_ui_dump_[a-zA-Z0-9_-]{4,32}\.xml\z'
 $script:AndroidUiXmlFailures = $null
 
 function Set-AndroidUiDumpDevicePath {
@@ -22,7 +23,7 @@ function Remove-AndroidUiDumpFile {
         [scriptblock]$InjectedAdbRunner = $null
     )
     $dumpPath = $script:AndroidUiDumpDevicePath
-    if ($dumpPath -cnotmatch '\A/data/local/tmp/bh07_ui_dump_[a-zA-Z0-9_-]{4,32}\.xml\Z') {
+    if ($dumpPath -cnotmatch $script:AndroidUiDumpPathPattern) {
         Fail-AndroidUi 'UI_DUMP_CLEANUP_FAILED' 'Refuse removing non-private UI dump path'
     }
     $rmRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'rm', '-f', $dumpPath) -TimeoutMs $TimeoutMs -ActionTag 'ui-dump-rm' -InjectedAdbRunner $InjectedAdbRunner
@@ -548,15 +549,44 @@ function Get-AndroidUiDump {
         [scriptblock]$UtcNowBlock = $null
     )
     $nowFn = if ($null -ne $UtcNowBlock) { $UtcNowBlock } else { { [datetime]::UtcNow } }
-    $dumpTimeout = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs $TimeoutMs -TimeoutTag "$WaitTag`:dump" -UtcNowBlock $nowFn
-    $dumpRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'uiautomator', 'dump', $script:AndroidUiDumpDevicePath) -TimeoutMs $dumpTimeout -ActionTag 'uiautomator-dump' -InjectedAdbRunner $InjectedAdbRunner
-    if ($dumpRes.ExitCode -ne 0 -or $dumpRes.StdOut -match '(?i)\bERROR:') {
-        Fail-AndroidUi 'UI_DUMP_FAILED' 'adb uiautomator dump failed'
+    $dumpPath = $script:AndroidUiDumpDevicePath
+    if ($dumpPath -cnotmatch $script:AndroidUiDumpPathPattern) {
+        Fail-AndroidUi 'UI_DUMP_FAILED' 'Refuse resetting non-private UI dump path'
+    }
+    $invokeDumpAdb = {
+        param([string]$ActionTag, [string[]]$AdbArgs)
+        $budget = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs $TimeoutMs -TimeoutTag "$WaitTag`:$ActionTag" -UtcNowBlock $nowFn
+        try {
+            Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList $AdbArgs -TimeoutMs $budget -ActionTag $ActionTag -InjectedAdbRunner $InjectedAdbRunner
+        } catch {
+            # The last fraction of a millisecond cannot fund another ADB command.
+            if ($null -ne $DeadlineUtc -and (Get-AndroidUiErrorCode -Exception $_.Exception) -ceq 'UI_ADB_TIMEOUT' -and
+                ([datetime]$DeadlineUtc - (& $nowFn)).TotalMilliseconds -lt 1) {
+                Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Shared deadline expired during $ActionTag for '$WaitTag'"
+            }
+            throw
+        }
     }
 
-    $catTimeout = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs $TimeoutMs -TimeoutTag "$WaitTag`:read" -UtcNowBlock $nowFn
-    $catRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('exec-out', 'cat', $script:AndroidUiDumpDevicePath) -TimeoutMs $catTimeout -ActionTag 'uiautomator-read' -InjectedAdbRunner $InjectedAdbRunner
-    if ($catRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($catRes.StdOut)) {
+    $rmRes = & $invokeDumpAdb 'ui-dump-reset' @('shell', 'rm', '-f', $dumpPath)
+    if ($rmRes.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($rmRes.StdOut + $rmRes.StdErr)) {
+        Fail-AndroidUi 'UI_DUMP_FAILED' 'Could not remove the previous UI hierarchy file'
+    }
+
+    $dumpRes = & $invokeDumpAdb 'uiautomator-dump' @('shell', 'uiautomator', 'dump', $dumpPath)
+    if ($dumpRes.StdOut -match 'null root node' -or $dumpRes.StdErr -match 'null root node') {
+        Fail-AndroidUi 'UI_DUMP_NOT_READY' 'uiautomator returned no root node'
+    }
+    if ($dumpRes.ExitCode -ne 0 -or $dumpRes.StdOut -match '\bERROR:' -or $dumpRes.StdErr -match '\bERROR:') {
+        Fail-AndroidUi 'UI_DUMP_FAILED' 'adb uiautomator dump failed'
+    }
+    $confirmation = '(?m)^UI hier(?:chary|archy) dumped to:[ \t]+' + [regex]::Escape($dumpPath) + '[ \t]*\r?$'
+    if ($dumpRes.StdOut -cnotmatch $confirmation) {
+        Fail-AndroidUi 'UI_DUMP_NOT_READY' 'uiautomator did not confirm the expected dump path'
+    }
+
+    $catRes = & $invokeDumpAdb 'uiautomator-read' @('exec-out', 'cat', $dumpPath)
+    if ($catRes.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($catRes.StdErr) -or $catRes.StdOut -cnotmatch '\A[\s\uFEFF]*<') {
         Fail-AndroidUi 'UI_DUMP_FAILED' 'Reading dumped UI hierarchy XML failed'
     }
 
@@ -866,17 +896,17 @@ function Wait-AndroidUiCondition {
         $deadlineUtc = (& $nowFn).AddMilliseconds($TimeoutMs)
     }
 
-    $lastParseError = $null
+    $lastRetryableError = $null
     while ($true) {
         $tree = $null
         try {
             $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $deadlineUtc -WaitTag $WaitTag -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $nowFn
-            $lastParseError = $null
+            $lastRetryableError = $null
         } catch {
             $code = Get-AndroidUiErrorCode -Exception $_.Exception
-            if ($code -ceq 'UI_WAIT_TIMEOUT' -and $null -ne $lastParseError) { throw $lastParseError }
-            if ($code -cne 'UI_XML_PARSE_FAILED') { throw }
-            $lastParseError = $_.Exception
+            if ($code -ceq 'UI_WAIT_TIMEOUT' -and $null -ne $lastRetryableError) { throw $lastRetryableError }
+            if ($code -cnotin @('UI_XML_PARSE_FAILED', 'UI_DUMP_NOT_READY')) { throw }
+            $lastRetryableError = $_.Exception
         }
 
         if ($null -ne $tree) {
@@ -897,7 +927,7 @@ function Wait-AndroidUiCondition {
 
         $remainingAfter = [int][Math]::Floor(($deadlineUtc - (& $nowFn)).TotalMilliseconds)
         if ($remainingAfter -le 0) {
-            if ($null -ne $lastParseError) { throw $lastParseError }
+            if ($null -ne $lastRetryableError) { throw $lastRetryableError }
             Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Timed out waiting for '$WaitTag'"
         }
         $sleepMs = [Math]::Min($PollIntervalMs, $remainingAfter)
@@ -940,7 +970,7 @@ function Find-AndroidUiNodeWithScroll {
             InjectedAdbRunner = $InjectedAdbRunner; UtcNowBlock = $nowFn
         }
         $tree = if ($RetryXmlParse) {
-            # Check inside the poll so a retry that consumes the budget keeps the parse error.
+            # Keep dump readiness and XML parse retries inside the same poll budget.
             (Wait-AndroidUiCondition @dumpArgs -Condition { $true } -SleepBlock $SleepBlock).Tree
         } else {
             Get-AndroidUiDump @dumpArgs

@@ -61,7 +61,7 @@ function Get-RunnerExceptionInfo {
             $uiCode = [string]$cur.Data['AndroidUiErrorCode']
             $cat = if ($uiCode -in @(
                     'UI_ADB_NOT_FOUND', 'UI_ADB_COMMAND_FAILED', 'UI_ADB_TIMEOUT',
-                    'UI_DEVICE_NOT_READY', 'UI_TARGET_GUARD_FAILED', 'UI_DUMP_FAILED',
+                    'UI_DEVICE_NOT_READY', 'UI_TARGET_GUARD_FAILED', 'UI_DUMP_FAILED', 'UI_DUMP_NOT_READY',
                     'UI_DUMP_CLEANUP_FAILED', 'UI_XML_PARSE_FAILED',
                     'UI_INVALID_INPUT_TEXT', 'UI_SAFE_LOG_VIOLATION'
                 )) {
