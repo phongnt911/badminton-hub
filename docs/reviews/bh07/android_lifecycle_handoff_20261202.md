@@ -299,3 +299,37 @@ git diff --no-index -- "$runDir/before.json" "$runDir/after.json"
 ## 10. Runtime r5 sau bản sửa null-root (`05be8fe`)
 
 Điều phối viên chạy `-FixtureLabel android-r5 -Label android-lifecycle-r5` trên `emulator-5554`/`bh07_api36` (02/12, 04:51:47→04:52:15 UTC, khoảng 28 giây). Kết quả **FAIL**, `case_error=UI_WAIT_TIMEOUT` tại step a (`a_cold_start_and_login`); seed PASS, step b–f `NOT_RUN`. `ui_xml_parse_failures` rỗng, tức lỗi parse/null-root của r1–r4 không còn xuất hiện. Receipt không ghi selector nào hết hạn, nên điểm chờ cụ thể trong step a còn `UNKNOWN`. Cleanup OK (reverse khôi phục, dump vắng, fixture vắng), fingerprint DB trước/sau giống byte. Chưa chẩn đoán tiếp theo yêu cầu tạm dừng của chủ dự án. Android lifecycle vẫn chưa PASS; AN12 vẫn mở.
+
+## 11. Điều phối viên sửa trực tiếp selector và runtime r6–r14 (không độc lập)
+
+Theo yêu cầu chủ dự án xử lý nhanh, điều phối viên Claude Code chẩn đoán bằng UI thật trên emulator và sửa trực tiếp harness. Đây **không phải review độc lập**; cần Codex review delta trước khi ghi Đạt.
+
+Nguyên nhân chung: `Card`/`ListTile` của Flutter gộp semantics con thành một `content-desc` nhiều dòng (ví dụ `"Trạng thái phí\nChưa chốt phí\n..."`, hàng người chơi `"G\nGuest A\nĐã xác nhận · Chưa điểm danh"`). Selector khớp nguyên chuỗi chờ mãi tới hết giờ. Ở kiểm tra phủ định (guard mất phiên khi mở lại app, dữ liệu còn sót sau logout), kiểu khớp này còn **không bao giờ kích hoạt**, tức fail-open.
+
+Các thay đổi:
+- `android_ui.ps1`: thêm `Get-AndroidLineRegex` (khớp đúng một dòng). Wait lưu cây cuối vào biến script để chẩn đoán local.
+- `android_lifecycle_run.ps1`:
+  - 26 lời gọi `Test-AndroidUiHasNode` dùng nhãn cố định (không clickable, không SearchFields) chuyển sang khớp theo dòng, cùng với tên buổi, tên người chơi, email Owner và "Đã xác thực". Nút bấm giữ khớp chính xác.
+  - Logic điểm danh: thêm nhánh hàng gộp (node tên chứa đúng một dòng trạng thái, các nút là con). Nút phải nằm trọn trong màn hình và cao ≥ 48px, thay cho ngưỡng 92%, vì hàng cuối danh sách không thể cuộn thêm.
+  - Ô lý do chốt phí: gõ sau khi focus ổn định, đọc lại ô để xác minh đúng nội dung rồi mới bấm Xác nhận, thử tối đa 3 lần, sau đó fail-closed.
+  - Khi lỗi, cây UI cuối được ghi vào `.build/android-local-private/ui-diag/` (gitignored, không vào receipt).
+  - Nhãn fixture mở rộng lên `android-r1..r99` (runner và fixture).
+- `android_lifecycle_controls.ps1`: mock hiển thị lý do đã gõ trong ô, control nhãn không hợp lệ đổi `r10`→`r100`. Controls **45/45**, DryRun 0.
+
+Môi trường: Gboard bật màn hướng dẫn "Try out your stylus" chiếm input, khiến chữ gõ không vào ô của app. Đã đóng màn này và đặt `settings secure stylus_handwriting_enabled 0` trên AVD `bh07_api36`. Đây là thay đổi cấu hình emulator, không phải lỗi app.
+
+| Lượt | Kết quả | Ghi chú |
+|---|---|---|
+| r6 | FAIL `UI_WAIT_TIMEOUT` step a | đăng nhập thành công phía server, `owner_authenticated` không khớp Card |
+| r7 | **không hợp lệ** | đổi nghĩa khớp chính xác toàn cục làm 23 controls fail, script vẫn chạy runtime; đã hoàn tác, từ r8 script dừng nếu controls fail |
+| r8 | FAIL step b `session_detail_published` | tiêu đề buổi gộp nhiều dòng |
+| r9 | FAIL step b `checked_in:Member A` | hàng sát đáy màn hình |
+| r10 | FAIL step b `UI_NODE_NOT_FOUND` | nút Guest A dưới ngưỡng 92% |
+| r11 | FAIL step b `finance_pre_finalize` | trạng thái phí trong Card |
+| r12 | FAIL step b `finance_finalized` | lý do không vào ô |
+| r13 | FAIL step b `UI_NODE_NOT_FOUND` | xác minh mới bắt đúng lỗi lý do; nguyên nhân là màn stylus của Gboard |
+| **r14** | **PASS a–f**, exit 0 | 07:15:45→07:17:33 UTC |
+
+r14: gate offline PASS (`in_progress`, `completed_audits` 0, `complete_operations` 0). Gate completed PASS (`completed`, đúng 1 audit/1 operation, `owner_request_matched_pairs` 1, 5/5 cặp operation/audit, không orphan, `payments` 0, `charge_total` 200000). Gate sau logout giữ nguyên. Cửa sổ quan sát offline 8843.8ms, 4 mẫu (khoảng cách lớn nhất 2295.5ms). Cleanup OK, fixture vắng, reverse khôi phục. Fingerprint trước/sau chỉ khác `auth.refresh_tokens_id_seq` 19→20 do đăng nhập; public 21 bảng/92 dòng giữ nguyên. r6–r13 đều cleanup OK, mỗi lượt có đăng nhập tăng Auth seq thêm 1.
+
+Giới hạn giữ nguyên theo receipt: emulator thay thiết bị thật; request_id/payload continuity `NOT RUN` ở chế độ UI-only; offline mô phỏng bằng `adb reverse --remove`. AN12 P2 và nghiệm thu V2 Android/BH-07/V8 vẫn mở, chờ Codex review delta này.

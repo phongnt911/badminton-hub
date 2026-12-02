@@ -827,6 +827,7 @@ function New-MockAndroidAppHarness {
         LaunchCalls                     = 0
         DumpCount                       = 0
         LoggedIn                        = $false
+        FinalizeReasonTyped             = $false
         TypedInputs                     = [System.Collections.Generic.List[string]]::new()
         AdbActions                      = [System.Collections.Generic.List[string]]::new()
         MockDbStage                     = 'offline'
@@ -1012,7 +1013,8 @@ function New-MockAndroidAppHarness {
             }
             'finalize_dialog' {
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Chốt phí' -Bounds '[140,700][940,780]'))
-                [void]$nodes.Add((New-UiNodeXml -Hint 'Lý do *' -ClassName 'android.widget.EditText' -Clickable $true -Bounds '[140,820][940,960]'))
+                $reasonText = if ($st.FinalizeReasonTyped) { ([string]$st.TypedInputs[$st.TypedInputs.Count - 1]) -replace '%s', ' ' -replace "^'|'$", '' } else { '' }
+                [void]$nodes.Add((New-UiNodeXml -Hint 'Lý do *' -Text $reasonText -ClassName 'android.widget.EditText' -Clickable $true -Bounds '[140,820][940,960]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Xác nhận' -Clickable $true -Bounds '[640,1040][920,1140]'))
             }
             'confirm_complete_dialog' {
@@ -1150,6 +1152,7 @@ function New-MockAndroidAppHarness {
                 $inOp = $FullArgs[4]
                 if ($inOp -ceq 'text') {
                     [void]$state.TypedInputs.Add($FullArgs[5])
+                    if ($state.Screen -ceq 'finalize_dialog') { $state.FinalizeReasonTyped = $true }
                     return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
                 }
                 if ($inOp -ceq 'swipe') {
@@ -1308,7 +1311,7 @@ try {
             @{ Argv = @('-FixtureLabel', '', '-DryRun'); Expected = 'GUARD_MISSING_FIXTURE_LABEL' },
             @{ Argv = @('-FixtureLabel', 'firefox-r1', '-DryRun'); Expected = 'GUARD_INVALID_FIXTURE_LABEL' },
             @{ Argv = @('-FixtureLabel', 'android-r0', '-DryRun'); Expected = 'GUARD_INVALID_FIXTURE_LABEL' },
-            @{ Argv = @('-FixtureLabel', 'android-r10', '-DryRun'); Expected = 'GUARD_INVALID_FIXTURE_LABEL' },
+            @{ Argv = @('-FixtureLabel', 'android-r100', '-DryRun'); Expected = 'GUARD_INVALID_FIXTURE_LABEL' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-Label', 'BAD_LABEL', '-DryRun'); Expected = 'GUARD_INVALID_LABEL' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-OutDir', '.build/bh07-android-lifecycle', '-DryRun'); Expected = 'GUARD_INVALID_OUT_DIR' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-OutDir', 'scripts/outside', '-DryRun'); Expected = 'GUARD_INVALID_OUT_DIR' },

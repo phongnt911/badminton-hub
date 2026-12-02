@@ -102,7 +102,7 @@ function Get-RunnerExceptionInfo {
 function Test-AndroidFixtureLabel {
     param([string]$Value)
     if ([string]::IsNullOrEmpty($Value)) { return $false }
-    return ($Value -cmatch '\Aandroid(-r[1-9])?\z')
+    return ($Value -cmatch '\Aandroid(-r[1-9][0-9]?)?\z')
 }
 
 function Test-AndroidRunLabel {
@@ -681,7 +681,7 @@ function Get-ScopedPlayerRowRegion {
         [string]$PlayerName,
         [string[]]$AllPlayerNames
     )
-    $playerMatches = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $PlayerName)
+    $playerMatches = @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc (Get-AndroidLineRegex $PlayerName))
     if ($playerMatches.Count -eq 0) {
         return $null
     }
@@ -710,6 +710,28 @@ function Get-ScopedPlayerRowRegion {
         [void]$childrenByParent[$pidInt].Add($n)
     }
 
+    # Real Flutter rows merge avatar/name/status into one node whose children are the row buttons.
+    $pLines = @(([string]$pNode.ContentDesc) -split "`r?`n")
+    $pStatusLines = @($pLines | Where-Object { $_ -cmatch '^Đã xác nhận' })
+    $pPeerLines = @($pLines | Where-Object { $otherPlayers -ccontains $_ })
+    if ($pStatusLines.Count -eq 1 -and $pPeerLines.Count -eq 0) {
+        $rowIds = [System.Collections.Generic.HashSet[int]]::new()
+        $rowQueue = [System.Collections.Generic.Queue[int]]::new()
+        $rowQueue.Enqueue([int]$pNode.NodeId)
+        while ($rowQueue.Count -gt 0) {
+            $curId = $rowQueue.Dequeue()
+            if ($rowIds.Add($curId) -and $childrenByParent.ContainsKey($curId)) {
+                foreach ($ch in $childrenByParent[$curId]) { $rowQueue.Enqueue([int]$ch.NodeId) }
+            }
+        }
+        return [ordered]@{
+            Node          = $pNode
+            MinTop        = [int]$pNode.Bounds.top
+            MaxTop        = [int]$pNode.Bounds.bottom
+            DescendantIds = $rowIds
+        }
+    }
+
     $ancId = [int]$pNode.ParentId
     while ($ancId -ge 0 -and $byId.ContainsKey($ancId)) {
         $anc = $byId[$ancId]
@@ -735,8 +757,8 @@ function Get-ScopedPlayerRowRegion {
             foreach ($dn in $descNodes) {
                 $descText = ([string]$dn.ContentDesc).Trim()
                 if ($descText -cmatch $headerRx) { $hasHeader = $true; break }
-                if ($otherPlayers -contains $descText) { $hasPeer = $true; break }
-                if ($descText -cmatch '^Đã xác nhận') { $statusCount++ }
+                if (@($descText -split "`r?`n" | Where-Object { $otherPlayers -ccontains $_ }).Count -gt 0) { $hasPeer = $true; break }
+                if ($descText -cmatch '(?:^|\n)Đã xác nhận') { $statusCount++ }
             }
             if ((-not $hasHeader) -and (-not $hasPeer) -and ($statusCount -eq 1)) {
                 return [ordered]@{
@@ -754,7 +776,7 @@ function Get-ScopedPlayerRowRegion {
     $boundaryTop = $viewportBottom
 
     foreach ($other in $otherPlayers) {
-        $otherNodes = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $other | Where-Object { $_.Bounds.bounds_valid })
+        $otherNodes = @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc (Get-AndroidLineRegex $other) | Where-Object { $_.Bounds.bounds_valid })
         if ($otherNodes.Count -ne 1) {
             return $null
         }
@@ -772,7 +794,7 @@ function Get-ScopedPlayerRowRegion {
     if ($boundaryTop -le $pNode.Bounds.top) {
         return $null
     }
-    $statusInBand = @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc '^Đã xác nhận' -MinTop $pNode.Bounds.top -MaxBottom $boundaryTop)
+    $statusInBand = @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc '(?:^|\n)Đã xác nhận' -MinTop $pNode.Bounds.top -MaxBottom $boundaryTop)
     if ($statusInBand.Count -ne 1) {
         return $null
     }
@@ -817,7 +839,7 @@ function Complete-PlayerCheckIn {
             })
             $btnMatches = @(Find-AndroidUiNodes -UiTree $tree -ExactContentDesc 'Có mặt' -RequireClickable -RequireEnabled -MinTop $region.MinTop -MaxBottom $region.MaxTop | Where-Object {
                 (($null -eq $region.DescendantIds) -or $region.DescendantIds.Contains([int]$_.NodeId)) -and
-                $_.Bounds.bounds_valid -and $_.Bounds.height -ge 48 -and $_.Bounds.bottom -le $region.MaxTop -and $_.Bounds.bottom -lt $viewportBottom
+                $_.Bounds.bounds_valid -and $_.Bounds.height -ge 48 -and $_.Bounds.bottom -le $region.MaxTop -and $_.Bounds.bottom -le $tree.ScreenHeight
             })
             if (($presentMatches.Count -ge 1) -and ($btnMatches.Count -ge 1)) {
                 Fail-LifecycleCheck 'UI_NODE_AMBIGUOUS' "Row for $PlayerName showed both checked-in status and active 'Có mặt' button"
@@ -901,10 +923,10 @@ function Invoke-AndroidLifecycleRun {
     )
 
     if ([string]::IsNullOrWhiteSpace($FixtureLabel)) {
-        Fail-RunnerGuard 'GUARD_MISSING_FIXTURE_LABEL' '-FixtureLabel is required (android or android-r1..r9)'
+        Fail-RunnerGuard 'GUARD_MISSING_FIXTURE_LABEL' '-FixtureLabel is required (android or android-r1..r99)'
     }
     if (-not (Test-AndroidFixtureLabel -Value $FixtureLabel)) {
-        Fail-RunnerGuard 'GUARD_INVALID_FIXTURE_LABEL' '-FixtureLabel must match android(-r[1-9])?'
+        Fail-RunnerGuard 'GUARD_INVALID_FIXTURE_LABEL' '-FixtureLabel must match android(-r[1-9][0-9]?)?'
     }
     if (-not (Test-AndroidRunLabel -Value $Label)) {
         Fail-RunnerGuard 'GUARD_INVALID_LABEL' '-Label must match [a-z0-9-]{1,40} without UUID'
@@ -1142,15 +1164,15 @@ function Invoke-AndroidLifecycleRun {
         $guestHomeWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'guest_home' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tài Khoản(?:\r?\n|$)') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Bạn đang xem dưới dạng khách(?:\r?\n|$)')
         })
         $accountTabNode = Find-AndroidUiNode -UiTree $guestHomeWait.Tree -RegexContentDesc '^Tài Khoản(?:\r?\n|$)' -TargetTag 'account_tab'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $accountTabNode -TargetTag 'account_tab' -InjectedAdbRunner $InjectedAdbRunner
 
         $accountGuestWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'account_guest' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đăng Nhập / Đăng Ký')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Bạn đang xem dưới dạng khách')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đăng Nhập / Đăng Ký'))
         })
         $loginEntryBtn = Find-AndroidUiNode -UiTree $accountGuestWait.Tree -ExactContentDesc 'Đăng Nhập / Đăng Ký' -TargetTag 'login_entry_btn'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $loginEntryBtn -TargetTag 'login_entry_btn' -InjectedAdbRunner $InjectedAdbRunner
@@ -1179,8 +1201,8 @@ function Invoke-AndroidLifecycleRun {
 
         $authedAccountWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'owner_authenticated' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc $OwnerEmail) -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã xác thực')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc ('(?:^|\n)' + [regex]::Escape($OwnerEmail) + '(?:\r?\n|$)')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '(?:^|\n)Đã xác thực(?:\r?\n|$)')
         })
         $steps.step_a.status = 'PASS'
         $steps.step_a.code = 'OK'
@@ -1192,7 +1214,7 @@ function Invoke-AndroidLifecycleRun {
 
         $null = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'owner_sessions_home' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Buổi tôi quản lý') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Buổi tôi quản lý')) -and
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc ([regex]::Escape($sessionTitle)))
         })
 
@@ -1201,9 +1223,9 @@ function Invoke-AndroidLifecycleRun {
 
         $detailPublishedWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'session_detail_published' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Chi tiết buổi chơi') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc $sessionTitle) -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã công bố') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Chi tiết buổi chơi')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex $sessionTitle)) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã công bố')) -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bắt đầu buổi chơi' -RequireClickable -RequireEnabled)
         })
         $startBtn = Find-AndroidUiNode -UiTree $detailPublishedWait.Tree -ExactContentDesc 'Bắt đầu buổi chơi' -RequireClickable -RequireEnabled -TargetTag 'start_session_button'
@@ -1211,8 +1233,8 @@ function Invoke-AndroidLifecycleRun {
 
         $inProgWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'session_in_progress' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đang diễn ra') -and
-            (-not (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bắt đầu buổi chơi'))
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đang diễn ra')) -and
+            (-not (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Bắt đầu buổi chơi')))
         })
 
         # AN6: Determine player check-in order dynamically from visible UI rows instead of hardcoding Member -> Guest.
@@ -1223,7 +1245,7 @@ function Invoke-AndroidLifecycleRun {
         $seedPlayerOrder = @()
         $initialNodes = @()
         foreach ($pName in $pendingPlayers) {
-            foreach ($n in @(Find-AndroidUiNodes -UiTree $inProgWait.Tree -ExactContentDesc $pName)) {
+            foreach ($n in @(Find-AndroidUiNodes -UiTree $inProgWait.Tree -RegexContentDesc (Get-AndroidLineRegex $pName))) {
                 $initialNodes += [pscustomobject]@{ Name = $pName; Top = $n.Bounds.top }
             }
         }
@@ -1252,8 +1274,8 @@ function Invoke-AndroidLifecycleRun {
 
         $financePreWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'finance_pre_finalize' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Tài chính buổi') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Chưa chốt phí') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Tài chính buổi')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Chưa chốt phí')) -and
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc 'Chi phí \(200,000 VNĐ\)') -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Chốt phí' -RequireClickable -RequireEnabled)
         })
@@ -1265,21 +1287,27 @@ function Invoke-AndroidLifecycleRun {
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Lý do *' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText') -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Xác nhận' -RequireClickable -RequireEnabled)
         })
-        $reasonField = Find-AndroidUiNode -UiTree $reasonWait.Tree -ExactContentDesc 'Lý do *' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText' -TargetTag 'finalize_reason_field'
-        Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $reasonField -TargetTag 'finalize_reason_field' -InjectedAdbRunner $InjectedAdbRunner
-        & $sleepFn 200
-        Send-AndroidText -AdbExe $adbExe -DeviceSerial $DeviceSerial -Text $finalizeReason -FieldTag 'finalize_reason' -InjectedAdbRunner $InjectedAdbRunner
-        & $sleepFn 200
-
-        $confirmFinalizeTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -InjectedAdbRunner $InjectedAdbRunner
+        # The dialog may still be animating; type only after focus lands and verify the field holds the reason before confirming.
+        $confirmFinalizeTree = $reasonWait.Tree
+        for ($reasonAttempt = 1; $reasonAttempt -le 3; $reasonAttempt++) {
+            & $sleepFn 400
+            $reasonField = Find-AndroidUiNode -UiTree $confirmFinalizeTree -ExactContentDesc 'Lý do *' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText' -TargetTag 'finalize_reason_field'
+            Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $reasonField -TargetTag 'finalize_reason_field' -InjectedAdbRunner $InjectedAdbRunner
+            & $sleepFn 400
+            Send-AndroidText -AdbExe $adbExe -DeviceSerial $DeviceSerial -Text $finalizeReason -FieldTag 'finalize_reason' -InjectedAdbRunner $InjectedAdbRunner
+            & $sleepFn 300
+            $confirmFinalizeTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -InjectedAdbRunner $InjectedAdbRunner
+            if (@(Find-AndroidUiNodes -UiTree $confirmFinalizeTree -ExactContentDesc $finalizeReason -SearchFields @('Text') -ClassName 'android.widget.EditText').Count -eq 1) { break }
+            if ($reasonAttempt -eq 3) { Fail-LifecycleCheck 'UI_NODE_NOT_FOUND' 'Finalize reason text did not land in the reason field' }
+        }
         $confirmFinalizeBtn = Find-AndroidUiNode -UiTree $confirmFinalizeTree -ExactContentDesc 'Xác nhận' -RequireClickable -RequireEnabled -TargetTag 'confirm_finalize_button'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $confirmFinalizeBtn -TargetTag 'confirm_finalize_button' -InjectedAdbRunner $InjectedAdbRunner
 
         $null = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'finance_finalized' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Tài chính buổi') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đang hiệu lực') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Chốt lại phí') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Tài chính buổi')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đang hiệu lực')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Chốt lại phí')) -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Kết thúc buổi chơi' -RequireClickable -RequireEnabled)
         })
         $steps.step_b.status = 'PASS'
@@ -1305,8 +1333,8 @@ function Invoke-AndroidLifecycleRun {
         $testOfflineForbidden = {
             param($t)
             return (
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã kết thúc buổi chơi.') -or
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã kết thúc') -or
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã kết thúc buổi chơi.')) -or
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã kết thúc')) -or
                 (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tổng kết buổi(?:\r?\n|$)') -or
                 (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Hoàn tất buổi thành công(?:\r?\n|$)')
             )
@@ -1314,8 +1342,8 @@ function Invoke-AndroidLifecycleRun {
         $testOfflineErrorScreen = {
             param($t)
             return (
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã xảy ra lỗi. Vui lòng thử lại sau.') -and
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Tài chính buổi') -and
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã xảy ra lỗi. Vui lòng thử lại sau.')) -and
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Tài chính buổi')) -and
                 (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Kết thúc buổi chơi' -RequireClickable -RequireEnabled)
             )
         }
@@ -1454,8 +1482,8 @@ function Invoke-AndroidLifecycleRun {
 
         $completedDetailWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'completed_detail' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Chi tiết buổi chơi') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã kết thúc') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Chi tiết buổi chơi')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã kết thúc')) -and
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tổng kết buổi(?:\r?\n|$)')
         })
         $summaryEntryNode = Find-AndroidUiNode -UiTree $completedDetailWait.Tree -RegexContentDesc '^Tổng kết buổi(?:\r?\n|$)' -TargetTag 'summary_entry_tile'
@@ -1464,9 +1492,9 @@ function Invoke-AndroidLifecycleRun {
         $null = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'completed_summary' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tổng kết buổi(?:\r?\n|$)') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc $sessionTitle) -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã kết thúc') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Tài chính tổng hợp') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex $sessionTitle)) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đã kết thúc')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Tài chính tổng hợp')) -and
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '200,000 VNĐ')
         })
 
@@ -1490,10 +1518,10 @@ function Invoke-AndroidLifecycleRun {
         try {
             $null = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'reopen_owner_home' -ForbiddenTag 'reopen_lost_session' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -ForbiddenCondition ({
                 param($t)
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách')
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Bạn đang xem dưới dạng khách(?:\r?\n|$)')
             }) -Condition ({
                 param($t)
-                (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Buổi tôi quản lý') -and
+                (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Buổi tôi quản lý')) -and
                 (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tài Khoản(?:\r?\n|$)')
             })
         } catch {
@@ -1516,8 +1544,8 @@ function Invoke-AndroidLifecycleRun {
 
         $reopenAuthAccountWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'reopen_account_authed' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc $OwnerEmail) -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã xác thực')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc ('(?:^|\n)' + [regex]::Escape($OwnerEmail) + '(?:\r?\n|$)')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '(?:^|\n)Đã xác thực(?:\r?\n|$)')
         })
         $steps.step_e.status = 'PASS'
         $steps.step_e.code = 'OK'
@@ -1536,11 +1564,11 @@ function Invoke-AndroidLifecycleRun {
 
         $accountAfterLogoutWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'account_guest_after_logout' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đăng Nhập / Đăng Ký')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Bạn đang xem dưới dạng khách')) -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đăng Nhập / Đăng Ký'))
         })
-        if ((Test-AndroidUiHasNode -UiTree $accountAfterLogoutWait.Tree -ExactContentDesc $OwnerEmail) -or
-            (Test-AndroidUiHasNode -UiTree $accountAfterLogoutWait.Tree -ExactContentDesc 'Đã xác thực')) {
+        if ((Test-AndroidUiHasNode -UiTree $accountAfterLogoutWait.Tree -RegexContentDesc ('(?:^|\n)' + [regex]::Escape($OwnerEmail) + '(?:\r?\n|$)')) -or
+            (Test-AndroidUiHasNode -UiTree $accountAfterLogoutWait.Tree -RegexContentDesc '(?:^|\n)Đã xác thực(?:\r?\n|$)')) {
             Fail-LifecycleCheck 'LOGOUT_RESIDUAL_DATA' 'Authenticated identity remained visible after logout'
         }
 
@@ -1549,11 +1577,11 @@ function Invoke-AndroidLifecycleRun {
 
         $homeAfterLogoutWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'home_guest_after_logout' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
             param($t)
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách') -and
-            (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đăng nhập')
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Bạn đang xem dưới dạng khách(?:\r?\n|$)') -and
+            (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc (Get-AndroidLineRegex 'Đăng nhập'))
         })
-        if ((Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -ExactContentDesc 'Buổi tôi quản lý') -or
-            (Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -ExactContentDesc 'Lịch sử buổi') -or
+        if ((Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -RegexContentDesc (Get-AndroidLineRegex 'Buổi tôi quản lý')) -or
+            (Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -RegexContentDesc (Get-AndroidLineRegex 'Lịch sử buổi')) -or
             (Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -RegexContentDesc ([regex]::Escape($sessionTitle)))) {
             Fail-LifecycleCheck 'LOGOUT_RESIDUAL_DATA' 'Managed session data remained visible on home screen after logout'
         }
@@ -1569,6 +1597,17 @@ function Invoke-AndroidLifecycleRun {
         $info = Get-RunnerExceptionInfo -Exception $_.Exception
         $runCategory = $info.Category
         $caseError = $info.Code
+        # Local-only diagnostic: last polled UI tree goes to the gitignored private dir, never to the receipt.
+        if ($null -eq $InjectedAdbRunner -and $null -ne $script:AndroidUiLastWait) {
+            try {
+                $diagDir = Join-Path (Get-Location).Path '.build/android-local-private/ui-diag'
+                [void](New-Item -ItemType Directory -Force -Path $diagDir)
+                $diagLines = @("wait_tag=$($script:AndroidUiLastWait.WaitTag) case_error=$caseError") + @($script:AndroidUiLastWait.Tree.Nodes | Where-Object { $_.ContentDesc -or $_.Text -or $_.Hint } | ForEach-Object {
+                    "[$($_.ClassName)] click=$($_.Clickable) enabled=$($_.Enabled) cd=[$(([string]$_.ContentDesc) -replace "`r?`n", '\n')] text=[$($_.Text)] hint=[$($_.Hint)]"
+                })
+                [IO.File]::WriteAllLines((Join-Path $diagDir "$Label.txt"), [string[]]$diagLines, [Text.UTF8Encoding]::new($false))
+            } catch {}
+        }
         foreach ($key in @($steps.Keys)) {
             if ($steps[$key].attempted -and $steps[$key].status -ceq 'NOT_RUN') {
                 $steps[$key].status = $runCategory

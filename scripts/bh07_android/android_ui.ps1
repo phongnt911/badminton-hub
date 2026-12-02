@@ -622,6 +622,12 @@ function Get-AndroidUiDump {
     return $parsed
 }
 
+function Get-AndroidLineRegex {
+    # Flutter merges container semantics (Card/ListTile) into one content-desc joined by newlines; match one whole line.
+    param([string]$Value)
+    return '(?:^|\n)' + [regex]::Escape($Value) + '(?:\r?\n|$)'
+}
+
 function Find-AndroidUiNodes {
     param(
         $UiTree,
@@ -910,6 +916,8 @@ function Wait-AndroidUiCondition {
         }
 
         if ($null -ne $tree) {
+            # Local diagnostics only: runner may persist this to the private dir on failure.
+            $script:AndroidUiLastWait = [pscustomobject]@{ WaitTag = $WaitTag; Tree = $tree }
             if ($null -ne $ForbiddenCondition -and (& $ForbiddenCondition $tree)) {
                 Fail-AndroidUi 'UI_FORBIDDEN_STATE' "Forbidden UI state observed ($ForbiddenTag) while waiting for '$WaitTag'"
             }
