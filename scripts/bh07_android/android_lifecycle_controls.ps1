@@ -1201,6 +1201,9 @@ function New-MockAndroidAppHarness {
                 return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($state.LastDumpPath)"; StdErr = '' }
             }
             if ($shCmd -ceq 'dumpsys' -and $FullArgs[4] -ceq 'input') {
+                if ($state.BottomCheckInMode -ceq 'adbfail') {
+                    return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'error: closed' }
+                }
                 $navTop = if ($state.BottomCheckInMode -ceq 'covered') { 2310 } else { 2390 }
                 $imeTop = if ($state.BottomCheckInMode -ceq 'ime') { 2000 } else { 2400 }
                 $imeFlags = if ($state.BottomCheckInMode -ceq 'ime') { 'NOT_FOCUSABLE | TRUSTED_OVERLAY' } else { 'NOT_VISIBLE | NOT_TOUCHABLE' }
@@ -1477,6 +1480,26 @@ try {
                 Assert-True (-not $mock.State.AdbActions.Contains('tap:checkin:Guest A')) 'Unsafe coordinates must never be tapped'
             }
         }
+    }
+
+    Invoke-Control 'ARA1_touch_target_adb_failure_is_collection_error' {
+        $ws = New-MockAndroidWorkspace -Name 'ara1-adbfail'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ BottomCheckInMode = 'adbfail' }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.case_error 'UI_ADB_COMMAND_FAILED' 'Window query failure is not reported as an unsafe touch target'
+        Assert-Equal $res.ExitCode 1 'Collection error exits 1'
+        Assert-True (-not $mock.State.AdbActions.Contains('tap:checkin:Guest A')) 'No tap without a proven touch target'
+    }
+
+    Invoke-Control 'ARA1_unsafe_sample_does_not_block_scroll' {
+        $ws = New-MockAndroidWorkspace -Name 'ara1-scroll'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ BottomCheckInMode = 'covered' }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.case_error 'UI_TAP_REGION_UNSAFE' 'Still covered after scrolling fails closed'
+        $acts = @($mock.State.AdbActions)
+        $firstCheck = [array]::IndexOf($acts, 'checkin_touch_target')
+        $lastSwipe = [array]::LastIndexOf($acts, 'swipe')
+        Assert-True ($firstCheck -ge 0 -and $lastSwipe -gt $firstCheck) 'Unsafe sample is followed by a scroll attempt'
     }
 
     Invoke-Control 'AO5_missed_reason_focus_does_not_type_or_confirm' {

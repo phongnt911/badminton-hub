@@ -802,12 +802,7 @@ function Complete-PlayerCheckIn {
                 $btnMatches[0].Bounds.bounds_valid -and $btnMatches[0].Bounds.height -ge 48 -and
                 ($null -eq $region.Container -or ($btnMatches[0].Bounds.left -ge $region.Container.left -and
                     $btnMatches[0].Bounds.right -le $region.Container.right))) {
-                $safeTap = $false
-                try {
-                    $safeTap = Test-AndroidAppTapTarget -UiTree $tree -Node $btnMatches[0] -PackageName $PackageName -AdbExe $AdbExe -DeviceSerial $DeviceSerial -DeadlineUtc $sharedDeadline -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $UtcNowBlock
-                } catch {
-                    if ((Get-AndroidUiErrorCode -Exception $_.Exception) -cnotin @('UI_ADB_TIMEOUT', 'UI_WAIT_TIMEOUT')) { throw }
-                }
+                $safeTap = Test-AndroidAppTapTarget -UiTree $tree -Node $btnMatches[0] -PackageName $PackageName -AdbExe $AdbExe -DeviceSerial $DeviceSerial -DeadlineUtc $sharedDeadline -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $UtcNowBlock
                 if ($safeTap) {
                     $chosenBtn = $btnMatches[0]
                     break
@@ -823,12 +818,6 @@ function Complete-PlayerCheckIn {
             }
         }
         if ($scrollAttempt -lt 5) {
-            if ($unsafeTapSeen) {
-                $pauseMs = [int][Math]::Floor(($sharedDeadline - [datetime]$nowFn.InvokeReturnAsIs()).TotalMilliseconds)
-                if ($pauseMs -le 0) { break }
-                $null = $SleepBlock.Invoke([Math]::Min(250, $pauseMs))
-                continue
-            }
             $swipeBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 5000 -TimeoutTag "checkin_scroll:$PlayerName" -UtcNowBlock $UtcNowBlock
             $cx = [int][Math]::Floor($tree.ScreenWidth / 2.0)
             $yHigh = [int][Math]::Floor($tree.ScreenHeight * 0.72)

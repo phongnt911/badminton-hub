@@ -519,7 +519,9 @@ function Test-AndroidAppTapTarget {
     if ($UiTree.Rotation -cne '0' -or $Node.PackageName -cne $PackageName -or -not $Node.Bounds.bounds_valid) { return $false }
     $budget = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs 3000 -TimeoutTag 'checkin_touch_target' -UtcNowBlock $UtcNowBlock
     $res = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'dumpsys', 'input') -TimeoutMs $budget -ActionTag 'checkin_touch_target' -InjectedAdbRunner $InjectedAdbRunner
-    if ($res.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($res.StdErr)) { return $false }
+    if ($res.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($res.StdErr)) {
+        Fail-AndroidUi 'UI_ADB_COMMAND_FAILED' 'adb dumpsys input failed while checking the check-in touch target'
+    }
 
     # Read display 0 from the current InputDispatcher state. A later ANR snapshot cannot establish safety.
     $dump = ($res.StdOut -csplit '(?m)^Input Dispatcher State at time of last ANR:\s*$', 2)[0]

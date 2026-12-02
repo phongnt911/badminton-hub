@@ -369,3 +369,22 @@ Runtime r15 (`android-r15`, 09:47:16→09:49:10 UTC) exit 0, PASS seed và các 
 - Fingerprint DB: public 21 bảng / 92 dòng không đổi, chỉ `auth.refresh_tokens_id_seq` tăng 20→21.
 
 Đây vẫn là một lượt trên emulator do điều phối viên chạy, không phải QA độc lập. Delta Codex cùng hai chỉnh sửa trên cần review độc lập trước khi ghi Đạt. Các giới hạn của mục 11 vẫn áp dụng.
+
+### 12.2 AGY review và sửa AR-A1 (02/12/2026)
+
+AGY review độc lập delta `379020a..3ea61dc` và ghi kết quả vào [android_lifecycle_review_agy_ao_20261202.md](android_lifecycle_review_agy_ao_20261202.md). AO1–AO7 được xác nhận đã đóng, nhưng còn một phát hiện mới AR-A1 (P2), nên kết luận là Chưa đạt. Điều phối viên sửa trực tiếp AR-A1; đây không phải sửa độc lập.
+
+- `Test-AndroidAppTapTarget` gặp lỗi `adb dumpsys input` (exit khác 0 hoặc có stderr) giờ trả `UI_ADB_COMMAND_FAILED`, tức lỗi thu thập exit 1. Trước đây trường hợp này bị gộp thành `UI_TAP_REGION_UNSAFE` exit 2. Runner không còn nuốt `UI_ADB_TIMEOUT` hay `UI_WAIT_TIMEOUT` của phép kiểm này.
+- Khi một mẫu cho thấy nút bị che, harness vẫn tiếp tục các lần cuộn còn lại. Trước đây nó chỉ chờ tại chỗ. Nếu nút vẫn bị che sau các lần cuộn, kết quả vẫn là `UI_TAP_REGION_UNSAFE`.
+- Có 2 control mới tiền tố `ARA1_`. Cả hai FAIL khi chạy với script production tại `3ea61dc` và PASS sau khi sửa.
+
+Kết quả kiểm sau sửa:
+
+- Controls 60/60 PASS, DryRun exit 0.
+- Runtime r16 (`android-r16`, 10:13:52→10:15:45 UTC) exit 0. Seed và các bước a–f đều PASS. Không có lỗi parse XML, cleanup OK.
+- Gate offline: chưa ghi nhận lần hoàn tất nào (0/0).
+- Gate completed: 1 audit và 1 operation hoàn tất, `owner_request_matched_pairs` 1, 5/5 cặp operation/audit, payments 0, `charge_total` 200000.
+- Quan sát offline: 4 mẫu trong 8776,4 ms, khoảng cách lớn nhất 2306,7 ms.
+- Fingerprint DB: public 21 bảng / 92 dòng không đổi. Chỉ `auth.refresh_tokens_id_seq` tăng 21→22.
+
+Bản sửa AR-A1 cần AGY review lại trước khi ghi Đạt.
