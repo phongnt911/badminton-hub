@@ -5,6 +5,7 @@
 $script:AndroidUiDumpDevicePath = '/data/local/tmp/bh07_ui_dump_default.xml'
 $script:AndroidUiDumpPathPattern = '\A/data/local/tmp/bh07_ui_dump_[a-zA-Z0-9_-]{4,32}\.xml\z'
 $script:AndroidUiXmlFailures = $null
+$script:AndroidUiRunDiagnostic = $null
 
 function Set-AndroidUiDumpDevicePath {
     param([string]$RunToken)
@@ -445,9 +446,11 @@ function Parse-AndroidUiXml {
             Text        = ($el.GetAttribute('text') -replace "`r`n", "`n")
             Hint        = ($el.GetAttribute('hint') -replace "`r`n", "`n")
             ResourceId  = $el.GetAttribute('resource-id')
+            SiblingIndex = $el.GetAttribute('index')
             Clickable   = ($el.GetAttribute('clickable') -ceq 'true')
             Enabled     = $isEnabled
             Focusable   = ($el.GetAttribute('focusable') -ceq 'true')
+            Focused     = ($el.GetAttribute('focused') -ceq 'true')
             BoundsRaw   = $boundsRaw
             Bounds      = $bounds
         }
@@ -467,9 +470,107 @@ function Parse-AndroidUiXml {
     return [pscustomobject]@{
         Nodes        = $nodes.ToArray()
         NodeCount    = $nodes.Count
+        Rotation     = $root.GetAttribute('rotation')
         ScreenWidth  = $maxWidth
         ScreenHeight = $maxHeight
     }
+}
+
+function Get-AndroidUiSubtree {
+    param($UiTree, $Root)
+
+    # Parse-AndroidUiXml assigns contiguous preorder IDs; descendants end at the next sibling or ancestor.
+    $UiTree.Nodes[$Root.NodeId]
+    for ($i = $Root.NodeId + 1; $i -lt $UiTree.Nodes.Count -and $UiTree.Nodes[$i].Depth -gt $Root.Depth; $i++) {
+        $UiTree.Nodes[$i]
+    }
+}
+
+function Get-AndroidPlayerRowStatus {
+    param([object[]]$Nodes, [string[]]$OtherPlayers, [string]$HeaderRegex)
+
+    $status = $null
+    $statusRegex = '^(?:Đã xác nhận · (?<attendance>Chưa điểm danh|Có mặt|Vắng)|Chờ duyệt|Danh sách chờ|Đã huỷ|Bị từ chối)(?: · [^\r\n]+)?$'
+    foreach ($node in $Nodes) {
+        if ($node.ContentDesc -cmatch $HeaderRegex) { return $null }
+        foreach ($line in ($node.ContentDesc -split '\r?\n')) {
+            if ($OtherPlayers -ccontains $line) { return $null }
+            $match = [regex]::Match($line, $statusRegex)
+            if ($match.Success) {
+                if ($null -ne $status) { return $null }
+                $status = [pscustomobject]@{ Node = $node; Attendance = $match.Groups['attendance'].Value }
+            }
+        }
+    }
+    return $status
+}
+
+function Test-AndroidAppTapTarget {
+    param(
+        $UiTree,
+        $Node,
+        [string]$PackageName,
+        [string]$AdbExe,
+        [string]$DeviceSerial,
+        [datetime]$DeadlineUtc,
+        [scriptblock]$InjectedAdbRunner,
+        [scriptblock]$UtcNowBlock
+    )
+    if ($UiTree.Rotation -cne '0' -or $Node.PackageName -cne $PackageName -or -not $Node.Bounds.bounds_valid) { return $false }
+    $budget = Get-RemainingDeadlineMs -DeadlineUtc $DeadlineUtc -DefaultTimeoutMs 3000 -TimeoutTag 'checkin_touch_target' -UtcNowBlock $UtcNowBlock
+    $res = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'dumpsys', 'input') -TimeoutMs $budget -ActionTag 'checkin_touch_target' -InjectedAdbRunner $InjectedAdbRunner
+    if ($res.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($res.StdErr)) { return $false }
+
+    # Read display 0 from the current InputDispatcher state. A later ANR snapshot cannot establish safety.
+    $dump = ($res.StdOut -csplit '(?m)^Input Dispatcher State at time of last ANR:\s*$', 2)[0]
+    if ($dump -cnotmatch '(?m)^[ \t]*DispatchEnabled: true\r?$' -or $dump -cnotmatch '(?m)^[ \t]*DispatchFrozen: false\r?$') { return $false }
+    $display = [regex]::Match($dump, '(?m)^[ \t]*Display: 0\r?$(?<body>[\s\S]*?)(?=^[ \t]*Display: \d+\r?$|^[ \t]*mMaximumObscuringOpacityForTouch:|\z)')
+    if (-not $display.Success) { return $false }
+    $body = $display.Groups['body'].Value
+    $size = [regex]::Match($body, '(?m)^[ \t]*logicalSize=(\d{1,5})x(\d{1,5})\r?$')
+    if (-not $size.Success -or $Node.Bounds.right -gt [int]$size.Groups[1].Value -or $Node.Bounds.bottom -gt [int]$size.Groups[2].Value) { return $false }
+    $windows = [regex]::Match($body, '(?m)^[ \t]*Windows:[ \t]*\r?$(?<rows>[\s\S]*)')
+    if (-not $windows.Success) { return $false }
+    $x = $Node.Bounds.center_x
+    $y = $Node.Bounds.center_y
+    $rect = '\[(-?\d{1,6}),(-?\d{1,6})\]\[(-?\d{1,6}),(-?\d{1,6})\]'
+    $package = [regex]::Escape($PackageName)
+    $appName = '\A(?:[0-9a-f]+ )?' + $package + '/(?:' + $package + ')?\.MainActivity\z'
+    $index = 0
+    foreach ($line in [regex]::Matches($windows.Groups['rows'].Value, '(?m)^[ \t]*(\d+):[ \t]*([^\r\n]*)')) {
+        # Android lists windows front to back. Any missing/unknown window above the app prevents proof.
+        if ($line.Groups[1].Value -cne [string]$index) { return $false }
+        $index++
+        $entry = $line.Groups[2].Value
+        $head = [regex]::Match($entry, '\Aname=(?<name>[^,]+), id=-?\d+, displayId=0, inputConfig=(?<flags>[^,]+), alpha=(?<alpha>\d+(?:\.\d+)?), frame=' + $rect + '(?:,|\z)')
+        $region = [regex]::Match($entry, ', touchableRegion=(?<region><empty>|' + $rect + '(?:\|' + $rect + ')*)(?:,|\z)')
+        if (-not $head.Success -or -not $region.Success) { return $false }
+        $flags = $head.Groups['flags'].Value -split '[ \t]*\|[ \t]*'
+        if ($flags -ccontains 'NOT_VISIBLE') { continue }
+        $frameCoversTap = $x -ge [int]$head.Groups[1].Value -and $x -lt [int]$head.Groups[3].Value -and
+            $y -ge [int]$head.Groups[2].Value -and $y -lt [int]$head.Groups[4].Value
+        $hasOpacity = $head.Groups['alpha'].Value -cnotmatch '\A0(?:\.0+)?\z'
+        $receivesTouch = $false
+        if ($flags -cnotcontains 'NOT_TOUCHABLE' -and $flags -cnotcontains 'SPY') {
+            foreach ($box in [regex]::Matches($region.Groups['region'].Value, $rect)) {
+                if ($x -ge [int]$box.Groups[1].Value -and $x -lt [int]$box.Groups[3].Value -and
+                    $y -ge [int]$box.Groups[2].Value -and $y -lt [int]$box.Groups[4].Value) {
+                    $receivesTouch = $true
+                    break
+                }
+            }
+        }
+        if ($receivesTouch) {
+            return ($frameCoversTap -and $hasOpacity -and $head.Groups['name'].Value.Trim("'") -cmatch $appName -and
+                $flags -cnotcontains 'NO_INPUT_CHANNEL' -and $flags -cnotcontains 'PAUSE_DISPATCHING' -and
+                $flags -cnotcontains 'DROP_INPUT' -and $flags -cnotcontains 'DROP_INPUT_IF_OBSCURED' -and
+                $entry -cmatch ', (?:hasToken=true|token=0x[0-9a-f]*[1-9a-f][0-9a-f]*)(?:,|\z)')
+        }
+        if ($frameCoversTap -and $hasOpacity -and $flags -cnotcontains 'TRUSTED_OVERLAY') {
+            return $false
+        }
+    }
+    return $false
 }
 
 function ConvertTo-AndroidUiDiagnosticXml {
@@ -518,6 +619,45 @@ function ConvertTo-AndroidUiDiagnosticXml {
     }
     [void]$lines.Add('</ui-dump-prefix>')
     return ($lines -join [Environment]::NewLine)
+}
+
+function Save-AndroidUiLastDiagnostic {
+    param([string]$RepoRoot, [string]$InvocationId, [string]$DiagnosticXml)
+
+    if ([string]::IsNullOrEmpty($DiagnosticXml)) { return }
+    if ($InvocationId -cnotmatch '\A[0-9a-f]{12}\z') { throw [IO.IOException]::new('Invalid UI diagnostic run ID') }
+    $dir = [IO.Path]::GetFullPath($RepoRoot)
+    $attrs = [IO.File]::GetAttributes($dir)
+    if (-not ($attrs -band [IO.FileAttributes]::Directory) -or ($attrs -band [IO.FileAttributes]::ReparsePoint)) {
+        throw [IO.IOException]::new('Unsafe UI diagnostic repo root')
+    }
+    foreach ($part in @('.build', 'android-local-private', 'ui-diag')) {
+        $dir = Join-Path $dir $part
+        try {
+            $attrs = [IO.File]::GetAttributes($dir)
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            $null = [IO.Directory]::CreateDirectory($dir)
+            $attrs = [IO.File]::GetAttributes($dir)
+        }
+        if (-not ($attrs -band [IO.FileAttributes]::Directory) -or ($attrs -band [IO.FileAttributes]::ReparsePoint)) {
+            throw [IO.IOException]::new('Unsafe UI diagnostic directory')
+        }
+    }
+
+    $path = Join-Path $dir "run-$InvocationId.xml"
+    try {
+        $null = [IO.File]::GetAttributes($path)
+        throw [IO.IOException]::new('Existing UI diagnostic target refused')
+    } catch [IO.FileNotFoundException] {
+        # CreateNew also refuses a link or other entry created at the target after the check.
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($DiagnosticXml)
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Dispose()
+    }
 }
 
 function Get-RemainingDeadlineMs {
@@ -594,6 +734,14 @@ function Get-AndroidUiDump {
         Fail-AndroidUi 'UI_WAIT_TIMEOUT' "UI dump finished past shared deadline for '$WaitTag'"
     }
 
+    if ($null -ne $script:AndroidUiRunDiagnostic) {
+        $script:AndroidUiRunDiagnostic.Xml = $null
+        try {
+            $script:AndroidUiRunDiagnostic.Xml = ConvertTo-AndroidUiDiagnosticXml -XmlText $catRes.StdOut
+        } catch {
+            # A diagnostic must never replace the UI collection result.
+        }
+    }
     try {
         $parsed = Parse-AndroidUiXml -XmlText $catRes.StdOut
     } catch {
@@ -743,6 +891,64 @@ function Find-AndroidUiNode {
         Fail-AndroidUi 'UI_BOUNDS_INVALID' "Invalid bounds for target '$TargetTag'"
     }
     return $chosen
+}
+
+function Get-AndroidFinalizeReasonDialog {
+    param($UiTree, [string]$PackageName, [string]$TextOnlyFieldPath = '')
+
+    $confirm = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc 'Xác nhận' -RequireClickable -RequireEnabled | Where-Object {
+        $_.PackageName -ceq $PackageName -and $_.Bounds.bounds_valid
+    })
+    if ($confirm.Count -ne 1) { return $null }
+    for ($id = $confirm[0].ParentId; $id -ge 0; $id = $root.ParentId) {
+        $root = $UiTree.Nodes[$id]
+        $dialogNodes = @(Get-AndroidUiSubtree -UiTree $UiTree -Root $root | Where-Object { $_.PackageName -ceq $PackageName })
+        $titles = @(Find-AndroidUiNodes -UiTree @{ Nodes = $dialogNodes } -RegexContentDesc (Get-AndroidLineRegex 'Chốt phí') -SearchFields @('ContentDesc', 'Text') | Where-Object {
+            -not $_.Clickable -and $_.ClassName -cne 'android.widget.EditText'
+        })
+        if ($titles.Count -eq 0) { continue }
+        if ($titles.Count -ne 1) { return $null }
+
+        $fields = @($dialogNodes | Where-Object { $_.ClassName -ceq 'android.widget.EditText' })
+        $label = Get-AndroidLineRegex 'Lý do *'
+        $labeled = @(Find-AndroidUiNodes -UiTree @{ Nodes = $fields } -RegexContentDesc $label -SearchFields @('Hint', 'ContentDesc', 'Text'))
+        $stableLabel = $false
+        if ($labeled.Count -eq 1) {
+            $field = $labeled[0]
+            $stableLabel = $field.Hint -cmatch $label -or $field.ContentDesc -cmatch $label
+        } elseif ($labeled.Count -eq 0 -and $fields.Count -eq 1) {
+            $field = $fields[0]
+            $labels = @(Find-AndroidUiNodes -UiTree @{ Nodes = $dialogNodes } -RegexContentDesc $label -SearchFields @('ContentDesc', 'Text') | Where-Object {
+                $_.ClassName -cne 'android.widget.EditText'
+            })
+            $stableLabel = $labels.Count -eq 1
+            if (-not $stableLabel -and -not $TextOnlyFieldPath) { return $null }
+        } else {
+            return $null
+        }
+        if (-not $field.Enabled -or -not $field.Bounds.bounds_valid) { return $null }
+        # Some dumps expose the label only as placeholder text. Once it disappears,
+        # follow that field only if it is still the sole editor at the same path.
+        $path = ''
+        if (-not $stableLabel -and $fields.Count -eq 1) {
+            $node = $field
+            $indexes = while ($null -ne $node) {
+                $node.SiblingIndex
+                $node = if ($node.ParentId -ge 0) { $UiTree.Nodes[$node.ParentId] }
+            }
+            if (@($indexes | Where-Object { $_ -cnotmatch '\A\d+\z' }).Count -eq 0) {
+                $path = "dialog-depth-$($root.Depth):$($indexes -join '/')"
+            }
+        }
+        if (-not $stableLabel -and $labeled.Count -eq 0 -and (-not $path -or $path -cne $TextOnlyFieldPath)) { return $null }
+        return [pscustomobject]@{
+            Field             = $field
+            Focused           = $field.Focused -and @($UiTree.Nodes | Where-Object { $_.ClassName -ceq 'android.widget.EditText' -and $_.Focused }).Count -eq 1
+            ConfirmButton     = $confirm[0]
+            TextOnlyFieldPath = $path
+        }
+    }
+    return $null
 }
 
 function Test-AndroidUiHasNode {
@@ -916,8 +1122,6 @@ function Wait-AndroidUiCondition {
         }
 
         if ($null -ne $tree) {
-            # Local diagnostics only: runner may persist this to the private dir on failure.
-            $script:AndroidUiLastWait = [pscustomobject]@{ WaitTag = $WaitTag; Tree = $tree }
             if ($null -ne $ForbiddenCondition -and (& $ForbiddenCondition $tree)) {
                 Fail-AndroidUi 'UI_FORBIDDEN_STATE' "Forbidden UI state observed ($ForbiddenTag) while waiting for '$WaitTag'"
             }

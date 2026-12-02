@@ -333,3 +333,39 @@ Môi trường: Gboard bật màn hướng dẫn "Try out your stylus" chiếm i
 r14: gate offline PASS (`in_progress`, `completed_audits` 0, `complete_operations` 0). Gate completed PASS (`completed`, đúng 1 audit/1 operation, `owner_request_matched_pairs` 1, 5/5 cặp operation/audit, không orphan, `payments` 0, `charge_total` 200000). Gate sau logout giữ nguyên. Cửa sổ quan sát offline 8843.8ms, 4 mẫu (khoảng cách lớn nhất 2295.5ms). Cleanup OK, fixture vắng, reverse khôi phục. Fingerprint trước/sau chỉ khác `auth.refresh_tokens_id_seq` 19→20 do đăng nhập; public 21 bảng/92 dòng giữ nguyên. r6–r13 đều cleanup OK, mỗi lượt có đăng nhập tăng Auth seq thêm 1.
 
 Giới hạn giữ nguyên theo receipt: emulator thay thiết bị thật; request_id/payload continuity `NOT RUN` ở chế độ UI-only; offline mô phỏng bằng `adb reverse --remove`. AN12 P2 và nghiệm thu V2 Android/BH-07/V8 vẫn mở, chờ Codex review delta này.
+
+## 12. Codex sửa trực tiếp AO1–AO7 sau vòng sửa AGY 2/2
+
+Codex sửa trên nền `379020a` theo ủy quyền của chủ dự án. Đây là lượt sửa trực tiếp của reviewer.
+
+- AO1–AO2 dùng khớp theo dòng cho banner Khách và marker đọc trạng thái. Wait đăng nhập trả về chính nút có nhãn khớp nguyên trường, clickable, enabled và có bounds hợp lệ. Tile mở tổng kết vẫn dùng nhãn ở dòng đầu và yêu cầu clickable/enabled.
+- AO3 đếm từng dòng trạng thái của hàng và kiểm tra toàn bộ cây con trước khi chọn nút. Nhãn người chơi khác, tiêu đề section hoặc nhiều dòng trạng thái làm mất căn cứ chọn hàng. Sau tap, harness xác minh lại chính hàng của người chơi đó.
+- AO4 kiểm tra tâm nút điểm danh bằng cửa sổ trên display 0 trong `dumpsys input`. Nút vẫn phải đủ chiều cao tối thiểu 48 px và nằm trong bounds màn hình. Điểm chạm phải thuộc frame và touchable region của cửa sổ app, sau khi xét các cửa sổ phía trước. Nếu chưa chứng minh được vùng chạm, harness lấy mẫu lại trong ngân sách chờ rồi trả `UI_TAP_REGION_UNSAFE`.
+- AO5 chỉ gõ vào `EditText` có nhãn `Lý do *` trong dialog chốt phí khi dump xác nhận focus. Harness kiểm tra ô đã trống sau thao tác xoá và chỉ bấm `Xác nhận` khi dump xác nhận đúng nội dung trong chính ô đó. Tối đa ba lần thử.
+- AO6–AO7 dùng XML cấu trúc đã khử dữ liệu từ lần đọc dump gần nhất trong lượt, gồm cả các lần đọc trực tiếp ở bước lý do và quan sát offline. Mẫu được đặt lại đầu lượt và chỉ ghi khi lượt lỗi đã thu được mẫu. Đích là `.build/android-local-private/ui-diag/run-<invocation_id>.xml` dưới repo. Writer từ chối reparse point và đích đã tồn tại. Diagnostic này nằm ngoài receipt và stdout.
+
+Control mới có tiền tố `AO1_` đến `AO7_`. Sandbox của Codex kiểm tra tĩnh và probe Python tổng hợp. PowerShell 7, kết quả đỏ/xanh của controls, DryRun và runtime mới trên `bh07_api36` vẫn `NOT RUN`. Điều phối viên cần kiểm tra định dạng cửa sổ hiện tại của AVD, nút Guest sát đáy, focus và thao tác xoá trên Gboard, cùng đường ghi diagnostic khi chạy từ thư mục khác. Các giới hạn của mục 11 vẫn áp dụng. AN12 P2 và nghiệm thu V2 Android/BH-07/V8 vẫn mở.
+
+### 12.1 Điều phối viên kiểm và chạy lại (02/12/2026)
+
+Lần chạy controls đầu sau bản sửa Codex ra 56/58. Điều phối viên sửa thêm hai chỗ:
+
+- Vòng nhập lý do có hai lần chờ cố định 400 ms và 300 ms mỗi lần thử. Hạn chót cũ chỉ bằng `StepTimeoutMs`, nên control có `StepTimeoutMs` 250 ms báo `UI_WAIT_TIMEOUT` giả. Hạn chót mới là `3 * (StepTimeoutMs + 700)` ms. Mỗi lần đọc dump vẫn dùng ngân sách của nó.
+- Control AO7 chạy ba lượt trong cùng workspace mock với cùng nhãn fixture, nên lượt thứ ba báo `SEED_FAILED`. Mỗi lượt giờ dùng nhãn riêng: `android-r1`, `android-r2` và `android-r3`.
+
+Kết quả kiểm:
+
+- `git diff --check` sạch.
+- Controls 58/58 PASS, DryRun exit 0.
+- Kiểm đỏ: chạy controls mới với script production tại `379020a` cho 13/13 control AO FAIL.
+
+Runtime r15 (`android-r15`, 09:47:16→09:49:10 UTC) exit 0, PASS seed và các bước a–f:
+
+- Không có lỗi parse XML. Cleanup OK, fixture được xác minh đã vắng.
+- Gate offline: `in_progress`, 0 audit/operation hoàn tất.
+- Gate completed: đúng 1 audit và 1 operation hoàn tất. `owner_request_matched_pairs` 1, 5/5 cặp, không có operation hay audit lẻ, payments 0, `charge_total` 200000.
+- Gate sau logout không đổi.
+- Quan sát offline: 4 mẫu trong 8836,5 ms, khoảng cách lớn nhất 2299,7 ms.
+- Fingerprint DB: public 21 bảng / 92 dòng không đổi, chỉ `auth.refresh_tokens_id_seq` tăng 20→21.
+
+Đây vẫn là một lượt trên emulator do điều phối viên chạy, không phải QA độc lập. Delta Codex cùng hai chỉnh sửa trên cần review độc lập trước khi ghi Đạt. Các giới hạn của mục 11 vẫn áp dụng.

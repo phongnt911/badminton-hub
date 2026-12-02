@@ -787,6 +787,7 @@ function New-UiNodeXml {
         [string]$ClassName = 'android.view.View',
         [bool]$Clickable = $false,
         [bool]$Enabled = $true,
+        [bool]$Focused = $false,
         [string]$Bounds = '[0,0][1080,2400]',
         [string]$Children = ''
     )
@@ -800,10 +801,11 @@ function New-UiNodeXml {
     $hn = & $esc $Hint
     $cl = if ($Clickable) { 'true' } else { 'false' }
     $en = if ($Enabled) { 'true' } else { 'false' }
+    $fc = if ($Focused) { 'true' } else { 'false' }
     if ([string]::IsNullOrEmpty($Children)) {
-        return "<node index=`"0`" text=`"$tx`" resource-id=`"`" class=`"$ClassName`" package=`"com.badmintonhub.badminton_hub`" content-desc=`"$cd`" hint=`"$hn`" clickable=`"$cl`" enabled=`"$en`" focusable=`"true`" bounds=`"$Bounds`" />"
+        return "<node index=`"0`" text=`"$tx`" resource-id=`"`" class=`"$ClassName`" package=`"com.badmintonhub.badminton_hub`" content-desc=`"$cd`" hint=`"$hn`" clickable=`"$cl`" enabled=`"$en`" focusable=`"true`" focused=`"$fc`" bounds=`"$Bounds`" />"
     }
-    return "<node index=`"0`" text=`"$tx`" resource-id=`"`" class=`"$ClassName`" package=`"com.badmintonhub.badminton_hub`" content-desc=`"$cd`" hint=`"$hn`" clickable=`"$cl`" enabled=`"$en`" focusable=`"true`" bounds=`"$Bounds`">$Children</node>"
+    return "<node index=`"0`" text=`"$tx`" resource-id=`"`" class=`"$ClassName`" package=`"com.badmintonhub.badminton_hub`" content-desc=`"$cd`" hint=`"$hn`" clickable=`"$cl`" enabled=`"$en`" focusable=`"true`" focused=`"$fc`" bounds=`"$Bounds`">$Children</node>"
 }
 
 function New-MockAndroidAppHarness {
@@ -827,7 +829,21 @@ function New-MockAndroidAppHarness {
         LaunchCalls                     = 0
         DumpCount                       = 0
         LoggedIn                        = $false
-        FinalizeReasonTyped             = $false
+        ReasonMode                      = [string]$Behavior['ReasonMode']
+        ReasonFocus                     = ''
+        ReasonTexts                     = @{ reason = ''; other = '' }
+        ReasonSelectAll                 = $false
+        ReasonInputs                    = 0
+        ReasonClears                    = 0
+        FinalizeConfirmTaps             = 0
+        GuestBannerSecondLine           = [bool]$Behavior['GuestBannerSecondLine']
+        ReopenMixedGuestBanner          = [bool]$Behavior['ReopenMixedGuestBanner']
+        OfflineSecondLineMarker         = [string]$Behavior['OfflineSecondLineMarker']
+        LoginEntryTransitions           = [bool]$Behavior['LoginEntryTransitions']
+        GuestAccountDumps               = 0
+        LoginEntryTapDump               = 0
+        NestedPeerRow                   = [bool]$Behavior['NestedPeerRow']
+        BottomCheckInMode               = [string]$Behavior['BottomCheckInMode']
         TypedInputs                     = [System.Collections.Generic.List[string]]::new()
         AdbActions                      = [System.Collections.Generic.List[string]]::new()
         MockDbStage                     = 'offline'
@@ -876,13 +892,14 @@ function New-MockAndroidAppHarness {
         param($st)
         $nodes = [System.Collections.Generic.List[string]]::new()
         if (-not [string]::IsNullOrEmpty($st.PrivateCanaryInXml)) {
-            [void]$nodes.Add((New-UiNodeXml -ContentDesc $st.PrivateCanaryInXml -Bounds '[10,10][200,50]'))
+            [void]$nodes.Add((New-UiNodeXml -ContentDesc $st.PrivateCanaryInXml -Text 'sample-ui-text' -Hint 'sample-ui-hint' -Bounds '[10,10][200,50]'))
         }
         switch ($st.Screen) {
             'guest_home' {
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Buổi Chơi' -Bounds '[0,100][1080,200]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Khám phá buổi công khai' -Clickable $true -Bounds '[40,240][1040,380]'))
-                [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Bạn đang xem dưới dạng khách' -Bounds '[40,420][1040,500]'))
+                $guestBanner = if ($st.GuestBannerSecondLine) { "Chế độ xem`nBạn đang xem dưới dạng khách" } else { 'Bạn đang xem dưới dạng khách' }
+                [void]$nodes.Add((New-UiNodeXml -ContentDesc $guestBanner -Bounds '[40,420][1040,500]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đăng nhập' -Clickable $true -Bounds '[80,540][420,640]'))
                 if ($st.LeaveResidualAfterLogout) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Buổi tôi quản lý' -Bounds '[40,680][500,740]'))
@@ -893,7 +910,15 @@ function New-MockAndroidAppHarness {
             'account_guest' {
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Tài Khoản Của Tôi' -Bounds '[0,100][1080,200]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Bạn đang xem dưới dạng khách' -Bounds '[40,400][1040,480]'))
-                [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đăng Nhập / Đăng Ký' -Clickable $true -Bounds '[60,600][1020,720]'))
+                if ($st.LoginEntryTransitions -and $st.GuestAccountDumps -lt 4) {
+                    $loginLabel = if ($st.GuestAccountDumps -eq 1) { "Tài khoản`nĐăng Nhập / Đăng Ký" } else { 'Đăng Nhập / Đăng Ký' }
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc $loginLabel -Clickable ($st.GuestAccountDumps -ne 2) -Enabled ($st.GuestAccountDumps -ne 3) -Bounds '[60,600][1020,720]'))
+                } else {
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đăng Nhập / Đăng Ký' -Clickable $true -Bounds '[60,600][1020,720]'))
+                    if ($st.LoginEntryTransitions) {
+                        [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đăng Nhập / Đăng Ký' -Clickable $true -Enabled $false -Bounds '[60,730][1020,800]'))
+                    }
+                }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc "Buổi Chơi`nTab 1 of 5" -Clickable $true -Bounds '[0,2200][216,2380]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc "Tài Khoản`nTab 5 of 5" -Clickable $true -Bounds '[864,2200][1080,2380]'))
             }
@@ -919,6 +944,9 @@ function New-MockAndroidAppHarness {
             'owner_home' {
                 $statusChip = if ($st.Completed) { 'Đã kết thúc' } else { 'Đã công bố' }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Buổi tôi quản lý' -Bounds '[40,420][600,500]'))
+                if ($st.ReopenMixedGuestBanner -and $st.LaunchCalls -gt 1) {
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc "Chế độ xem`nBạn đang xem dưới dạng khách" -Bounds '[40,800][1040,880]'))
+                }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'BH07 Android V2 lifecycle' -Clickable $true -Bounds '[40,560][760,640]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc $statusChip -Bounds '[780,560][1020,640]'))
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc "Buổi Chơi`nTab 1 of 5" -Clickable $true -Bounds '[0,2200][216,2380]'))
@@ -937,7 +965,19 @@ function New-MockAndroidAppHarness {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc "Tổng kết buổi`nSố có mặt, vắng và tổng hợp tài chính theo quyền" -Clickable $true -Bounds '[40,780][1040,920]'))
                 }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Danh sách đăng ký' -Bounds '[40,960][600,1020]'))
-                if ($st.MissingPeerLabelWithButton) {
+                if ($st.NestedPeerRow) {
+                    $guestStatus = if ($st.GuestPresent) { 'Có mặt' } else { 'Chưa điểm danh' }
+                    $guestButton = if ($st.GuestPresent) { '' } else { New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,1500][300,1580]' }
+                    $guestRow = New-UiNodeXml -ContentDesc "Guest A`nĐã xác nhận · $guestStatus" -Bounds '[60,1360][1040,1610]' -Children $guestButton
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc "Member A`nĐã xác nhận · Chưa điểm danh" -Bounds '[40,1060][1040,1630]' -Children $guestRow))
+                } elseif ($st.BottomCheckInMode) {
+                    $memberStatus = if ($st.MemberPresent) { 'Có mặt' } else { 'Chưa điểm danh' }
+                    $memberButton = if ($st.MemberPresent) { '' } else { New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,1200][300,1280]' }
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc "Member A`nĐã xác nhận · $memberStatus" -Bounds '[40,1060][1040,1300]' -Children $memberButton))
+                    $guestStatus = if ($st.GuestPresent) { 'Có mặt' } else { 'Chưa điểm danh' }
+                    $guestButton = if ($st.GuestPresent) { '' } else { New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,2320][300,2400]' }
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc "Guest A`nĐã xác nhận · $guestStatus" -Bounds '[40,2200][1040,2400]' -Children $guestButton))
+                } elseif ($st.MissingPeerLabelWithButton) {
                     # Adversarial AN6: Member A visible (no button), Guest A label missing from flat tree, but Guest A's button is visible below
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,1060][400,1120]'))
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã xác nhận · Có mặt' -Bounds '[80,1130][680,1190]'))
@@ -1007,15 +1047,26 @@ function New-MockAndroidAppHarness {
                 if ($st.TransientBannerActiveNow) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã kết thúc buổi chơi.' -Bounds '[40,2000][1040,2080]'))
                 }
+                if ($st.OfflineSecondLineMarker -and $st.OfflineErrorDumpsAfterSubmit -eq 2) {
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc "Thông báo`n$($st.OfflineSecondLineMarker)" -Bounds '[40,1970][1040,2070]'))
+                }
                 if ($st.OfflineErrorVisible) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã xảy ra lỗi. Vui lòng thử lại sau.' -Bounds '[40,2100][1040,2200]'))
                 }
             }
             'finalize_dialog' {
-                [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Chốt phí' -Bounds '[140,700][940,780]'))
-                $reasonText = if ($st.FinalizeReasonTyped) { ([string]$st.TypedInputs[$st.TypedInputs.Count - 1]) -replace '%s', ' ' -replace "^'|'$", '' } else { '' }
-                [void]$nodes.Add((New-UiNodeXml -Hint 'Lý do *' -Text $reasonText -ClassName 'android.widget.EditText' -Clickable $true -Bounds '[140,820][940,960]'))
-                [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Xác nhận' -Clickable $true -Bounds '[640,1040][920,1140]'))
+                $reasonHint = if ($st.ReasonMode -cne 'partial') { 'Lý do *' } else { '' }
+                $reasonText = if ($st.ReasonMode -ceq 'partial' -and -not $st.ReasonTexts.reason) { 'Lý do *' } else { $st.ReasonTexts.reason }
+                $dialog = @(
+                    (New-UiNodeXml -ContentDesc 'Chốt phí' -Bounds '[140,700][940,780]')
+                    (New-UiNodeXml -Hint $reasonHint -Text $reasonText -ClassName 'android.widget.EditText' -Clickable $true -Focused ($st.ReasonFocus -ceq 'reason') -Bounds '[140,820][940,960]')
+                    (New-UiNodeXml -ContentDesc 'Xác nhận' -Clickable $true -Bounds '[640,1040][920,1140]')
+                )
+                if ($st.ReasonMode -ceq 'wrong-field') {
+                    $otherBounds = if ($st.ReasonTexts.other) { '[140,962][940,1026]' } else { '[140,970][940,1030]' }
+                    $dialog += New-UiNodeXml -Hint 'Ghi chú thử nghiệm' -Text $st.ReasonTexts.other -ClassName 'android.widget.EditText' -Clickable $true -Focused ($st.ReasonFocus -ceq 'other') -Bounds $otherBounds
+                }
+                [void]$nodes.Add((New-UiNodeXml -Bounds '[120,680][960,1160]' -Children ($dialog -join '')))
             }
             'confirm_complete_dialog' {
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Kết thúc buổi chơi' -Bounds '[140,760][940,840]'))
@@ -1091,6 +1142,7 @@ function New-MockAndroidAppHarness {
                     }
                 }
             }
+            if ($state.Screen -ceq 'account_guest') { $state.GuestAccountDumps++ }
             return [pscustomobject]@{ ExitCode = 0; StdOut = (& $renderScreenXml $state); StdErr = '' }
         }
         if ($sub -ceq 'shell') {
@@ -1148,12 +1200,52 @@ function New-MockAndroidAppHarness {
                 }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($state.LastDumpPath)"; StdErr = '' }
             }
+            if ($shCmd -ceq 'dumpsys' -and $FullArgs[4] -ceq 'input') {
+                $navTop = if ($state.BottomCheckInMode -ceq 'covered') { 2310 } else { 2390 }
+                $imeTop = if ($state.BottomCheckInMode -ceq 'ime') { 2000 } else { 2400 }
+                $imeFlags = if ($state.BottomCheckInMode -ceq 'ime') { 'NOT_FOCUSABLE | TRUSTED_OVERLAY' } else { 'NOT_VISIBLE | NOT_TOUCHABLE' }
+                $windows = @"
+Input Dispatcher State:
+  DispatchEnabled: true
+  DispatchFrozen: false
+  Displays:
+    Display: 0
+      logicalSize=1080x2400
+      Windows:
+        0: name=NavigationBar0, id=4, displayId=0, inputConfig=NOT_FOCUSABLE | TRUSTED_OVERLAY, alpha=1, frame=[0,${navTop}][1080,2400], touchableRegion=[0,${navTop}][1080,2400], token=0x4
+        1: name=InputMethod, id=5, displayId=0, inputConfig=$imeFlags, alpha=1, frame=[0,$imeTop][1080,2400], touchableRegion=[0,$imeTop][1080,2400], token=0x5
+        2: name=abc123 com.badmintonhub.badminton_hub/.MainActivity, id=6, displayId=0, inputConfig=0x0, alpha=1, frame=[0,0][1080,2400], touchableRegion=[0,0][1080,2400], token=0x6
+  mMaximumObscuringOpacityForTouch: 0.8
+"@
+                if ($state.BottomCheckInMode -ceq 'unknown' -and $state.MemberPresent) {
+                    $windows = $windows.Replace('touchableRegion=[0,0][1080,2400]', 'touchableRegion=<unknown>')
+                }
+                return [pscustomobject]@{ ExitCode = 0; StdOut = $windows; StdErr = '' }
+            }
             if ($shCmd -ceq 'input') {
                 $inOp = $FullArgs[4]
                 if ($inOp -ceq 'text') {
                     [void]$state.TypedInputs.Add($FullArgs[5])
-                    if ($state.Screen -ceq 'finalize_dialog') { $state.FinalizeReasonTyped = $true }
+                    if ($state.Screen -ceq 'finalize_dialog' -and $state.ReasonFocus) {
+                        $state.ReasonInputs++
+                        if ($state.ReasonMode -ceq 'wrong-field') { $state.ReasonFocus = 'other' }
+                        $value = ([string]$FullArgs[5]) -replace '%s', ' ' -replace "^'|'$", ''
+                        if ($state.ReasonMode -ceq 'partial' -and $state.ReasonInputs -eq 1) { $value = $value.Substring(0, 4) }
+                        $state.ReasonTexts[$state.ReasonFocus] += $value
+                    }
                     return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                if ($state.Screen -ceq 'finalize_dialog' -and $state.ReasonFocus) {
+                    if ($inOp -ceq 'keycombination' -and $FullArgs[5] -ceq 'KEYCODE_CTRL_LEFT' -and $FullArgs[6] -ceq 'KEYCODE_A') {
+                        $state.ReasonSelectAll = $true
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                    }
+                    if ($inOp -ceq 'keyevent' -and $FullArgs[5] -ceq 'KEYCODE_DEL' -and $state.ReasonSelectAll) {
+                        $state.ReasonTexts[$state.ReasonFocus] = ''
+                        $state.ReasonSelectAll = $false
+                        $state.ReasonClears++
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                    }
                 }
                 if ($inOp -ceq 'swipe') {
                     if ($state.ClippedSecondRow -or $state.ClippedButtonStub26px) {
@@ -1170,7 +1262,10 @@ function New-MockAndroidAppHarness {
                         }
                         'account_guest' {
                             if ($x -le 216 -and $y -ge 2200) { $state.Screen = 'guest_home' }
-                            elseif ($y -ge 600 -and $y -le 720) { $state.Screen = 'auth_login' }
+                            elseif ($y -ge 600 -and $y -le 720) {
+                                $state.LoginEntryTapDump = $state.GuestAccountDumps
+                                $state.Screen = 'auth_login'
+                            }
                         }
                         'auth_login' {
                             if ($y -ge 840 -and $y -le 960) {
@@ -1194,6 +1289,10 @@ function New-MockAndroidAppHarness {
                         }
                         'session_detail' {
                             if ($y -ge 400 -and $y -le 500) { $state.Started = $true }
+                            elseif ($state.BottomCheckInMode) {
+                                if ($y -ge 1200 -and $y -le 1280) { $state.MemberPresent = $true }
+                                elseif ($y -ge 2320 -and $y -lt 2400 -and $state.BottomCheckInMode -ceq 'safe') { $state.GuestPresent = $true }
+                            }
                             elseif ($state.MissingPeerLabelWithButton) {
                                 if ($y -ge 1500 -and $y -le 1580) { $state.GuestPresent = $true }
                             } elseif (($state.ClippedSecondRow -or $state.ClippedButtonStub26px) -and $state.ScrolledRows) {
@@ -1222,7 +1321,11 @@ function New-MockAndroidAppHarness {
                             }
                         }
                         'finalize_dialog' {
-                            if ($y -ge 1040 -and $y -le 1140) {
+                            if ($y -ge 820 -and $y -lt 960 -and $state.ReasonMode -cne 'miss') {
+                                $state.ReasonFocus = 'reason'
+                            } elseif ($y -ge 1040 -and $y -le 1140) {
+                                $state.FinalizeConfirmTaps++
+                                if ($state.ReasonTexts.reason -cne 'BH07 V2 Android finalize') { break }
                                 $state.Finalized = $true
                                 if ($state.ConflictBeforeRemove -and $state.ReverseActive) {
                                     $state.CustomReverseList = "UsbFfs tcp:54321 tcp:59999`n"
@@ -1293,7 +1396,185 @@ function New-MockAndroidAppHarness {
     }
 }
 
+function Invoke-AoLifecycleControlRun {
+    param($Workspace, $Mock, [string]$Label = 'ao-control', [string]$FixtureLabel = 'android-r1')
+
+    Invoke-AndroidLifecycleRun -RepoRoot $Workspace.Root -FixtureLabel $FixtureLabel -Label $Label -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -OwnerEmail ('ownera' + '@' + 'example.test') -StepTimeoutMs 5000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $Mock.AdbRunner -InjectedFixtureRunner $Mock.FixtureRunner -InjectedSleepBlock $Mock.SleepBlock -InjectedUtcNowBlock $Mock.UtcNowBlock
+}
+
 try {
+    Invoke-Control 'AO1_guest_home_banner_on_second_line' {
+        $ws = New-MockAndroidWorkspace -Name 'ao1-guest'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ GuestBannerSecondLine = $true }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.steps.step_a.status 'PASS' 'Cold launch recognizes Guest banner on a later line'
+        Assert-Equal $res.Receipt.steps.step_f.status 'PASS' 'Home after logout recognizes the same banner shape'
+    }
+
+    Invoke-Control 'AO1_reopen_mixed_owner_guest_tree_fails_closed' {
+        $ws = New-MockAndroidWorkspace -Name 'ao1-reopen'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ ReopenMixedGuestBanner = $true }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.case_error 'REOPEN_NOT_LOGGED_IN' 'Guest banner overrides simultaneously visible Owner markers'
+        Assert-Equal $res.Receipt.steps.step_f.status 'NOT_RUN' 'Logout must not follow a failed reopen'
+    }
+
+    Invoke-Control 'AO1_offline_success_markers_on_second_line_after_error' {
+        $i = 0
+        foreach ($marker in @('Tổng kết buổi', 'Hoàn tất buổi thành công')) {
+            $i++
+            $ws = New-MockAndroidWorkspace -Name "ao1-offline-$i"
+            $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ OfflineSecondLineMarker = $marker }
+            $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+            Assert-Equal $res.Receipt.case_error 'OFFLINE_FAKE_SUCCESS' 'Later-line success is rejected even after an error sample'
+            Assert-Equal $mock.State.OfflineErrorDumpsAfterSubmit 2 'Second sample contained the false success'
+            Assert-Equal $res.Receipt.steps.step_d.status 'NOT_RUN' 'Online retry must not follow fake success'
+        }
+    }
+
+    Invoke-Control 'AO2_login_wait_requires_exact_clickable_enabled_node' {
+        $ws = New-MockAndroidWorkspace -Name 'ao2-login'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ LoginEntryTransitions = $true }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.steps.step_a.status 'PASS' 'Login waits past merged, non-clickable, and disabled samples'
+        Assert-Equal $mock.State.LoginEntryTapDump 4 'First tap targets the exact clickable and enabled button'
+    }
+
+    Invoke-Control 'AO3_merged_member_cannot_borrow_nested_peer_button_or_status' {
+        $ws = New-MockAndroidWorkspace -Name 'ao3-nested'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ NestedPeerRow = $true }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $res.Receipt.case_error 'UI_NODE_NOT_FOUND' 'Mixed subtree cannot prove a Member row'
+        Assert-True (-not $mock.State.AdbActions.Contains('tap:checkin:Member A')) 'Must not tap the nested Guest button for Member'
+        Assert-True (-not $mock.State.GuestPresent) 'Guest state must not change during Member check-in'
+
+        $guest = New-UiNodeXml -ContentDesc "Guest A`nĐã xác nhận · Có mặt" -Bounds '[80,1420][1020,1470]'
+        $member = New-UiNodeXml -ContentDesc "Member A`nĐã xác nhận · Chưa điểm danh" -Bounds '[40,1300][1040,1520]' -Children $guest
+        $tree = Parse-AndroidUiXml -XmlText (New-UiXml -Nodes @($member))
+        Assert-True ($null -eq (Get-ScopedPlayerRowRegion -UiTree $tree -PlayerName 'Member A' -AllPlayerNames @('Member A', 'Guest A'))) 'Nested peer status cannot verify Member after tap'
+    }
+
+    Invoke-Control 'AO3_rejects_two_status_lines_and_section_in_row' {
+        $name = New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,1300][400,1360]'
+        foreach ($secondLine in @('Đã xác nhận · Có mặt', 'Danh sách đăng ký')) {
+            $status = New-UiNodeXml -ContentDesc "Đã xác nhận · Chưa điểm danh`n$secondLine" -Bounds '[80,1370][680,1450]'
+            $row = New-UiNodeXml -Bounds '[40,1290][1040,1510]' -Children ($name + $status)
+            $tree = Parse-AndroidUiXml -XmlText (New-UiXml -Nodes @($row))
+            Assert-True ($null -eq (Get-ScopedPlayerRowRegion -UiTree $tree -PlayerName 'Member A' -AllPlayerNames @('Member A', 'Guest A'))) 'Each status line counts and section headings invalidate a row wrapper'
+        }
+    }
+
+    Invoke-Control 'AO4_bottom_button_requires_proven_touch_target' {
+        foreach ($mode in @('covered', 'ime', 'unknown', 'safe')) {
+            $ws = New-MockAndroidWorkspace -Name "ao4-$mode"
+            $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ BottomCheckInMode = $mode }
+            $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+            if ($mode -ceq 'safe') {
+                Assert-Equal $res.Receipt.steps.step_b.status 'PASS' 'Fully visible bottom button can be used after window check'
+                Assert-True $mock.State.GuestPresent 'Safe bottom button actually checks in Guest'
+            } else {
+                Assert-Equal $res.Receipt.case_error 'UI_TAP_REGION_UNSAFE' 'Covered or unknown touch target fails closed'
+                Assert-True (-not $mock.State.AdbActions.Contains('tap:checkin:Guest A')) 'Unsafe coordinates must never be tapped'
+            }
+        }
+    }
+
+    Invoke-Control 'AO5_missed_reason_focus_does_not_type_or_confirm' {
+        $ws = New-MockAndroidWorkspace -Name 'ao5-miss'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ ReasonMode = 'miss' }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal @($mock.State.AdbActions | Where-Object { $_ -ceq 'input_text:finalize_reason' }).Count 0 'A missed tap must not issue a text command'
+        Assert-Equal $mock.State.FinalizeConfirmTaps 0 'A missed tap must not submit'
+        Assert-Equal $res.Receipt.case_error 'UI_NODE_NOT_FOUND' 'Unverified reason fails closed'
+    }
+
+    Invoke-Control 'AO5_partial_reason_is_cleared_before_retry' {
+        $ws = New-MockAndroidWorkspace -Name 'ao5-partial'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ ReasonMode = 'partial' }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-Equal $mock.State.ReasonClears 1 'Clear the partial value once'
+        Assert-Equal $mock.State.ReasonInputs 2 'Type once more after clearing'
+        Assert-Equal $mock.State.FinalizeConfirmTaps 1 'Submit only the verified value'
+        Assert-Equal $res.Receipt.steps.step_b.status 'PASS' 'Recovered partial reason'
+    }
+
+    Invoke-Control 'AO5_matching_text_in_other_edittext_never_confirms' {
+        $ws = New-MockAndroidWorkspace -Name 'ao5-wrong'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ ReasonMode = 'wrong-field' }
+        $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+        Assert-True ($mock.State.ReasonTexts.other.StartsWith('BH07 V2 Android finalize')) 'Another field received the expected input'
+        Assert-Equal $mock.State.ReasonTexts.reason '' 'Reason field remained empty'
+        Assert-Equal $mock.State.FinalizeConfirmTaps 0 'A match in another field must never be submitted'
+        Assert-Equal $res.Receipt.case_error 'UI_NODE_NOT_FOUND' 'Wrong field fails closed'
+    }
+
+    Invoke-Control 'AO6_diagnostic_is_structural_and_anchored_to_repo' {
+        $ws = New-MockAndroidWorkspace -Name 'ao6-redacted'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ OmitStartButton = $true; PrivateCanaryInXml = 'sample-ui-label' }
+        Push-Location -LiteralPath $scratchDir
+        try { $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock } finally { Pop-Location }
+        $rel = ".build/android-local-private/ui-diag/run-$($res.Receipt.invocation_id).xml"
+        $path = Join-Path $ws.Root $rel
+        Assert-True (Test-Path -LiteralPath $path -PathType Leaf) 'Diagnostic is under RepoRoot even from a different working directory'
+        $xml = [IO.File]::ReadAllText($path)
+        Assert-True ($xml.Contains('[10,10][200,50]') -and $xml.Contains('&lt;redacted&gt;')) 'Diagnostic retains structural evidence'
+        Assert-True ($xml -cnotmatch 'sample-ui-(label|text|hint)') 'Raw node description, text and hint are absent'
+        Assert-True (($res.Receipt | ConvertTo-Json -Depth 12) -cnotmatch 'ui-diag|ui-dump-prefix|sample-ui-') 'No diagnostic path or payload in receipt'
+    }
+
+    Invoke-Control 'AO6_diagnostic_refuses_reparse_directory_and_target' {
+        $ws = New-MockAndroidWorkspace -Name 'ao6-reparse'
+        $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ OmitStartButton = $true }
+        $parent = Join-Path $ws.Root '.build/android-local-private'
+        $diagDir = Join-Path $parent 'ui-diag'
+        $outside = Join-Path $ws.Root 'diagnostic-link-target'
+        New-Item -ItemType Directory -Path $parent, $outside | Out-Null
+        $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        New-Item -ItemType $linkType -Path $diagDir -Target $outside | Out-Null
+        try {
+            $res = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $mock
+            Assert-Equal $res.Receipt.case_error 'UI_WAIT_TIMEOUT' 'Diagnostic rejection preserves the original failure'
+            Assert-Equal @(Get-ChildItem -LiteralPath $outside -Force).Count 0 'Directory link must not redirect diagnostic writes'
+        } finally {
+            [IO.Directory]::Delete($diagDir)
+        }
+        New-Item -ItemType Directory -Path $diagDir | Out-Null
+        $id = 'a06a06a06a06'
+        $target = Join-Path $diagDir "run-$id.xml"
+        New-Item -ItemType $linkType -Path $target -Target $outside | Out-Null
+        try {
+            $refused = $false
+            try {
+                Save-AndroidUiLastDiagnostic -RepoRoot $ws.Root -InvocationId $id -DiagnosticXml '<ui-dump-prefix/>'
+            } catch [IO.IOException] { $refused = $true }
+            Assert-True $refused 'An existing diagnostic target must be refused'
+            Assert-Equal @(Get-ChildItem -LiteralPath $outside -Force).Count 0 'No target contents were written'
+        } finally {
+            [IO.Directory]::Delete($target)
+        }
+    }
+
+    Invoke-Control 'AO7_latest_direct_sample_and_same_label_isolation' {
+        $ws = New-MockAndroidWorkspace -Name 'ao7-samples'
+        $reasonMock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ ReasonMode = 'wrong-field' }
+        $offlineMock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ OfflineSecondLineMarker = 'Hoàn tất buổi thành công' }
+        $earlyMock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ DeviceQemu = '0' }
+        $reason = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $reasonMock
+        $early = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $earlyMock -FixtureLabel 'android-r2'
+        $offline = Invoke-AoLifecycleControlRun -Workspace $ws -Mock $offlineMock -FixtureLabel 'android-r3'
+        $dir = Join-Path $ws.Root '.build/android-local-private/ui-diag'
+        $reasonPath = Join-Path $dir "run-$($reason.Receipt.invocation_id).xml"
+        $earlyPath = Join-Path $dir "run-$($early.Receipt.invocation_id).xml"
+        $offlinePath = Join-Path $dir "run-$($offline.Receipt.invocation_id).xml"
+        Assert-True (-not (Test-Path -LiteralPath $earlyPath)) 'A run failing before any dump must not inherit a sample'
+        Assert-Equal $earlyMock.State.DumpCount 0 'Early failure precedes collection'
+        Assert-Equal @(Get-ChildItem -LiteralPath $dir -File).Count 2 'Same label still yields two separate files'
+        $reasonXml = [IO.File]::ReadAllText($reasonPath)
+        $offlineXml = [IO.File]::ReadAllText($offlinePath)
+        Assert-True ($reasonXml.Contains('[140,962][940,1026]')) 'Reason diagnostic uses the dump after typing, not the initial wait'
+        Assert-True ($offlineXml.Contains('[40,1970][1040,2070]')) 'Offline diagnostic uses the direct dump with the false success'
+    }
+
     Invoke-Control 'android_cli_params_dryrun_and_guards' {
         $dryRes = Invoke-PwshScript -ScriptPath $runScriptPath -Arguments @('-DryRun')
         Assert-Equal $dryRes.ExitCode 0 "DryRun exits 0 (stdout=$($dryRes.StdOut))"
