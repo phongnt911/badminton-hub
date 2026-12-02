@@ -4,20 +4,33 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 
 DB_CONTAINER = 'bh07-android-db'
+REST_CONTAINER = 'bh07-android-rest'
+AUTH_CONTAINER = 'bh07-android-auth'
+KONG_CONTAINER = 'bh07-android-kong'
 DB_IMAGE = 'postgres:17'
 DB_NETWORK = 'bh07-android-network'
 SESSION_TITLE = 'BH07 Android V2 lifecycle'
 LABEL_RE = re.compile(r'\Aandroid(-r[1-9])?\Z')
 RUN_ID_RE = re.compile(r'\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\Z')
 SHA12_RE = re.compile(r'\A[0-9a-f]{12}\Z')
+SHA256_RE = re.compile(r'\A[0-9a-f]{64}\Z')
 OP_NAME_RE = re.compile(r'\A[a-z][a-z0-9_]{0,63}\Z')
 UUID_RE = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+REQUIRED_CLEANUP_KEYS = ('sessions', 'players', 'expenses', 'revisions', 'charges', 'audits', 'operations')
+REQUIRED_GATE_INT_KEYS = (
+    'version', 'billing_input_version', 'players_present', 'revision_count',
+    'charge_count', 'charge_total', 'completed_audits', 'complete_operations',
+    'owner_request_matched_pairs', 'total_session_audits', 'matched_session_op_audit_pairs',
+    'total_session_operations', 'distinct_mapped_audit_keys', 'orphan_session_operations',
+    'unmapped_session_audits', 'payments',
+)
 
 
 class CollectionError(RuntimeError):
@@ -52,63 +65,224 @@ def _check_safe_leaf(path: Path) -> None:
         raise CollectionError('UNSAFE_LEAF_PATH', f'Unsafe fixture leaf path: {path.name}')
 
 
-def _set_private_mode(path: Path) -> None:
+def _win_current_user_sid() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise CollectionError('PRIVATE_ACL_FAILED', 'OpenProcessToken failed')
     try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        if needed.value == 0:
+            raise CollectionError('PRIVATE_ACL_FAILED', 'GetTokenInformation size query failed')
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, needed.value, ctypes.byref(needed)):
+            raise CollectionError('PRIVATE_ACL_FAILED', 'GetTokenInformation failed')
+        sid_ptr = ctypes.c_void_p.from_buffer_copy(buf.raw[:ctypes.sizeof(ctypes.c_void_p)])
+        sid_str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(sid_str_ptr)):
+            raise CollectionError('PRIVATE_ACL_FAILED', 'ConvertSidToStringSidW failed')
+        try:
+            return ctypes.wstring_at(sid_str_ptr.value)
+        finally:
+            if sid_str_ptr.value:
+                kernel32.LocalFree(sid_str_ptr)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _win_read_dacl_sddl(path: Path) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG),
+    ]
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+
+    p_sd = ctypes.c_void_p()
+    err = advapi32.GetNamedSecurityInfoW(str(path), 1, 4, None, None, None, None, ctypes.byref(p_sd))
+    if err != 0 or not p_sd.value:
+        raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'GetNamedSecurityInfoW failed ({err})')
+    try:
+        p_sddl = ctypes.c_void_p()
+        if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(p_sd, 1, 4, ctypes.byref(p_sddl), None) or not p_sddl.value:
+            raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', 'ConvertSecurityDescriptorToStringSecurityDescriptorW failed')
+        try:
+            return ctypes.wstring_at(p_sddl.value)
+        finally:
+            kernel32.LocalFree(p_sddl)
+    finally:
+        kernel32.LocalFree(p_sd)
+
+
+def _ensure_private_acl(path: Path, *, is_dir: bool) -> None:
+    """Enforce and verify owner-only permissions (protected NTFS DACL on Windows, 0700/0600 on POSIX)."""
+    if os.name == 'nt':
+        user_sid = _win_current_user_sid()
+        grant_spec = f'*{user_sid}:(OI)(CI)F' if is_dir else f'*{user_sid}:F'
+        icacls_exe = shutil.which('icacls') or 'icacls'
+        try:
+            proc = subprocess.run(
+                [icacls_exe, str(path), '/inheritance:r', '/grant:r', grant_spec],
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CollectionError('PRIVATE_ACL_FAILED', f'Failed running icacls on {path.name}') from exc
+        if proc.returncode != 0:
+            raise CollectionError('PRIVATE_ACL_FAILED', f'icacls exited {proc.returncode} on {path.name}')
+        sddl = _win_read_dacl_sddl(path)
+        if not sddl.startswith('D:'):
+            raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'Unexpected DACL SDDL header on {path.name}')
+        hdr = sddl.split('(', 1)[0]
+        if 'P' not in hdr[2:]:
+            raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'DACL inheritance is not protected on {path.name}')
+        aces = re.findall(r'\(([^()]+)\)', sddl)
+        if not aces:
+            raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'Empty DACL on {path.name}')
+        for ace in aces:
+            parts = ace.split(';')
+            if len(parts) != 6 or parts[0] != 'A' or parts[5] != user_sid:
+                raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'Unexpected ACE trustee on {path.name}')
+        return
+
+    mode = 0o700 if is_dir else 0o600
+    try:
+        os.chmod(path, mode)
+        st = os.stat(path)
+    except OSError as exc:
+        raise CollectionError('PRIVATE_ACL_FAILED', f'Failed setting POSIX mode on {path.name}') from exc
+    if stat.S_IMODE(st.st_mode) != mode or (hasattr(os, 'getuid') and st.st_uid != os.getuid()):
+        raise CollectionError('PRIVATE_ACL_VERIFY_FAILED', f'POSIX permission verification failed on {path.name}')
 
 
 def _write_json_atomic(path: Path, value: dict, *, exclusive: bool = False, private: bool = False) -> None:
     _check_safe_leaf(path)
     payload = (json.dumps(value, indent=2) + '\n').encode('utf-8')
-    flags = os.O_WRONLY | (os.O_CREAT | os.O_EXCL if exclusive else os.O_CREAT | os.O_TRUNC)
     mode = 0o600 if private else 0o644
-    try:
-        fd = os.open(str(path), flags, mode)
-    except FileExistsError as exc:
-        raise CollectionError('OWNERSHIP_FILE_EXISTS', f'Ownership file already exists atomically: {path.name}') from exc
+    if exclusive:
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        except FileExistsError as exc:
+            raise CollectionError('OWNERSHIP_FILE_EXISTS', f'Ownership file already exists atomically: {path.name}') from exc
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if private:
+            _ensure_private_acl(path, is_dir=False)
+        return
+
+    tmp_path = path.parent / f'.{path.name}.{secrets.token_hex(6)}.tmp'
+    _check_safe_leaf(tmp_path)
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(fd, 'wb') as fh:
             fh.write(payload)
             fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
-    finally:
+            os.fsync(fh.fileno())
         if private:
-            _set_private_mode(path)
+            _ensure_private_acl(tmp_path, is_dir=False)
+        os.replace(str(tmp_path), str(path))
+        if private:
+            _ensure_private_acl(path, is_dir=False)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class _LabelFileLock:
-    """Exclusive file lock per fixture label so concurrent runs never race on preflight or cleanup."""
+    """OS-backed non-blocking exclusive lock per fixture label that auto-releases if the process is killed."""
 
-    def __init__(self, out_dir: Path, label: str):
-        self.lock_path = out_dir / f'{label}.op.lock'
-        self.acquired = False
+    def __init__(self, private_dir: Path, label: str):
+        self.lock_path = private_dir / f'{label}.op.lock'
+        self._fd: int | None = None
 
     def __enter__(self):
         _check_safe_leaf(self.lock_path)
+        fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError as exc:
+            if os.name == 'nt':
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b'\x00')
+                    os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
             raise CollectionError('FIXTURE_CONCURRENT_LOCK', f'Label lock already held: {self.lock_path.name}') from exc
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-            fh.write(f'pid={os.getpid()}\n')
-            fh.flush()
-        self.acquired = True
+        self._fd = fd
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if self.acquired:
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
             try:
-                self.lock_path.unlink(missing_ok=True)
+                if os.name == 'nt':
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
             except OSError:
                 pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 def _resolve_docker() -> str:
+    env_ctx = os.environ.get('DOCKER_CONTEXT', '')
+    if env_ctx and env_ctx != 'default':
+        raise CollectionError('DOCKER_CONTEXT_NOT_LOCAL', f'Refuse non-default DOCKER_CONTEXT env: {env_ctx}')
+    env_host = os.environ.get('DOCKER_HOST', '')
+    if env_host and not (env_host.startswith('npipe://') or env_host.startswith('unix://')):
+        raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', f'Refuse non-local DOCKER_HOST env: {env_host}')
     docker_exe = shutil.which('docker')
     if not docker_exe:
         raise CollectionError('DOCKER_NOT_FOUND', 'docker executable not found in PATH')
@@ -118,7 +292,7 @@ def _resolve_docker() -> str:
 def _run_docker_cmd(docker_exe: str, args: list[str], *, fail_code: str, fail_msg: str) -> str:
     try:
         proc = subprocess.run(
-            [docker_exe, *args],
+            [docker_exe, '--context', 'default', *args],
             text=True,
             capture_output=True,
             encoding='utf-8',
@@ -131,8 +305,24 @@ def _run_docker_cmd(docker_exe: str, args: list[str], *, fail_code: str, fail_ms
     return proc.stdout.strip()
 
 
-def _verify_docker_target(docker_exe: str) -> None:
-    """Ensure Docker CLI points to local daemon default context and expected local Postgres container."""
+def _inspect_single_container(docker_exe: str, name: str) -> dict:
+    raw = _run_docker_cmd(
+        docker_exe,
+        ['inspect', name],
+        fail_code='DOCKER_CONTAINER_MISSING',
+        fail_msg=f'Required container {name} is unavailable',
+    )
+    try:
+        arr = json.loads(raw)
+        if not isinstance(arr, list) or len(arr) != 1 or not isinstance(arr[0], dict):
+            raise ValueError('unexpected inspect array')
+        return arr[0]
+    except (ValueError, TypeError) as exc:
+        raise CollectionError('DOCKER_CONTAINER_INVALID', f'Invalid docker inspect payload for {name}') from exc
+
+
+def _verify_docker_target(docker_exe: str) -> str:
+    """Pin local Docker context/endpoint, verify full bh07-android stack + Kong wiring, and return DB container ID."""
     ctx_name = _run_docker_cmd(
         docker_exe, ['context', 'show'], fail_code='DOCKER_CONTEXT_FAILED', fail_msg='Failed to query docker context'
     )
@@ -153,37 +343,91 @@ def _verify_docker_target(docker_exe: str) -> None:
     if not isinstance(host, str) or not (host.startswith('npipe://') or host.startswith('unix://')):
         raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', f'Refuse non-local docker host endpoint: {host}')
 
-    insp_raw = _run_docker_cmd(
+    net_raw = _run_docker_cmd(
         docker_exe,
-        ['inspect', DB_CONTAINER],
-        fail_code='DOCKER_CONTAINER_MISSING',
-        fail_msg=f'Required container {DB_CONTAINER} is unavailable',
+        ['network', 'inspect', DB_NETWORK],
+        fail_code='DOCKER_NETWORK_MISSING',
+        fail_msg=f'Required Docker network {DB_NETWORK} is unavailable',
     )
     try:
-        insp_list = json.loads(insp_raw)
-        info = insp_list[0]
-        running = info['State']['Running'] is True
-        image = info['Config']['Image']
-        env_list = info['Config'].get('Env') or []
-        nets = (info.get('NetworkSettings') or {}).get('Networks') or {}
+        net_info = json.loads(net_raw)[0]
+        network_id = net_info['Id']
+        net_containers = net_info.get('Containers') or {}
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise CollectionError('DOCKER_CONTAINER_INVALID', 'Invalid docker inspect payload') from exc
+        raise CollectionError('DOCKER_NETWORK_INVALID', 'Invalid docker network inspect payload') from exc
+    if not isinstance(network_id, str) or not network_id:
+        raise CollectionError('DOCKER_NETWORK_INVALID', 'Missing Docker network ID')
+    attached_names = {c.get('Name') for c in net_containers.values() if isinstance(c, dict)}
+    for required_name in (DB_CONTAINER, REST_CONTAINER, AUTH_CONTAINER, KONG_CONTAINER):
+        if required_name not in attached_names:
+            raise CollectionError('DOCKER_STACK_MISMATCH', f'Container {required_name} is not attached to {DB_NETWORK}')
 
-    has_pw = any(isinstance(item, str) and item.startswith('POSTGRES_PASSWORD=') for item in env_list)
-    if not running or image != DB_IMAGE or DB_NETWORK not in nets or not has_pw:
+    db_info = _inspect_single_container(docker_exe, DB_CONTAINER)
+    rest_info = _inspect_single_container(docker_exe, REST_CONTAINER)
+    auth_info = _inspect_single_container(docker_exe, AUTH_CONTAINER)
+    kong_info = _inspect_single_container(docker_exe, KONG_CONTAINER)
+
+    try:
+        db_cid = db_info['Id']
+        db_running = db_info['State']['Running'] is True
+        db_image = db_info['Config']['Image']
+        db_env = db_info['Config'].get('Env') or []
+        db_net = ((db_info.get('NetworkSettings') or {}).get('Networks') or {}).get(DB_NETWORK) or {}
+    except (KeyError, TypeError) as exc:
+        raise CollectionError('DOCKER_CONTAINER_INVALID', 'Invalid DB container inspect payload') from exc
+    has_pw = any(isinstance(item, str) and item.startswith('POSTGRES_PASSWORD=') for item in db_env)
+    if (not isinstance(db_cid, str) or not SHA256_RE.fullmatch(db_cid) or not db_running
+            or db_image != DB_IMAGE or db_net.get('NetworkID') != network_id or not has_pw):
         raise CollectionError('DOCKER_CONTAINER_MISMATCH', 'Target DB container does not match bh07-android local stack')
 
+    uri_pat = re.compile(rf'@{re.escape(DB_CONTAINER)}:5432/postgres(?:\?|$)')
+    for svc_info, prefix, env_key in (
+        (rest_info, 'ghcr.io/supabase/postgrest:', 'PGRST_DB_URI='),
+        (auth_info, 'ghcr.io/supabase/gotrue:', 'GOTRUE_DB_DATABASE_URL='),
+    ):
+        try:
+            svc_running = svc_info['State']['Running'] is True
+            svc_img = svc_info['Config']['Image']
+            svc_env = svc_info['Config'].get('Env') or []
+            svc_net = ((svc_info.get('NetworkSettings') or {}).get('Networks') or {}).get(DB_NETWORK) or {}
+        except (KeyError, TypeError) as exc:
+            raise CollectionError('DOCKER_CONTAINER_INVALID', 'Invalid stack service inspect payload') from exc
+        uri_matches = [e for e in svc_env if isinstance(e, str) and e.startswith(env_key) and uri_pat.search(e)]
+        if not svc_running or not isinstance(svc_img, str) or not svc_img.startswith(prefix) or svc_net.get('NetworkID') != network_id or not uri_matches:
+            raise CollectionError('DOCKER_STACK_MISMATCH', 'Auth/REST service does not match bh07-android DB stack')
 
-def _sql(docker_exe: str, source: str) -> str:
+    try:
+        kong_running = kong_info['State']['Running'] is True
+        kong_img = kong_info['Config']['Image']
+        kong_net = ((kong_info.get('NetworkSettings') or {}).get('Networks') or {}).get(DB_NETWORK) or {}
+        kong_ports = ((kong_info.get('NetworkSettings') or {}).get('Ports') or {}).get('8000/tcp') or []
+    except (KeyError, TypeError) as exc:
+        raise CollectionError('DOCKER_CONTAINER_INVALID', 'Invalid Kong container inspect payload') from exc
+    has_54321 = any(
+        isinstance(b, dict) and b.get('HostIp') == '127.0.0.1' and str(b.get('HostPort')) == '54321'
+        for b in kong_ports
+    )
+    if (not kong_running or not isinstance(kong_img, str) or not kong_img.startswith('ghcr.io/supabase/kong:')
+            or kong_net.get('NetworkID') != network_id or not has_54321):
+        raise CollectionError('DOCKER_KONG_MISMATCH', 'Kong gateway does not serve 127.0.0.1:54321 on bh07-android stack')
+
+    return db_cid
+
+
+def _sql(docker_exe: str, db_container_id: str, source: str) -> str:
+    bounded_sql = f"SET lock_timeout = '5s';\nSET statement_timeout = '20s';\n{source}"
     try:
         proc = subprocess.run(
             [
                 docker_exe,
+                '--context',
+                'default',
                 'exec',
                 '-i',
-                DB_CONTAINER,
+                db_container_id,
                 'psql',
                 '-X',
+                '-q',
                 '-U',
                 'postgres',
                 '-d',
@@ -193,7 +437,7 @@ def _sql(docker_exe: str, source: str) -> str:
                 '-t',
                 '-A',
             ],
-            input=source,
+            input=bounded_sql,
             text=True,
             capture_output=True,
             encoding='utf-8',
@@ -206,8 +450,8 @@ def _sql(docker_exe: str, source: str) -> str:
     return proc.stdout.strip()
 
 
-def _sql_json(docker_exe: str, source: str) -> dict:
-    raw = _sql(docker_exe, source)
+def _sql_json(docker_exe: str, db_container_id: str, source: str) -> dict:
+    raw = _sql(docker_exe, db_container_id, source)
     if not raw:
         raise CollectionError('SQL_EMPTY_JSON', 'Local fixture SQL returned empty JSON')
     try:
@@ -274,77 +518,52 @@ session_related_ops AS (
 def validate_gate(result: dict, action: str) -> None:
     if action not in ('offline', 'completed'):
         raise CollectionError('INVALID_GATE_ACTION', f'Invalid gate action: {action}')
-    _oracle_assert(
-        _is_real_int(result.get('players_present')) and result['players_present'] == 2,
-        'ORACLE_PLAYERS_PRESENT',
-        'players_present must equal 2',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('revision_count')) and result['revision_count'] == 1,
-        'ORACLE_REVISION_COUNT',
-        'revision_count must equal 1',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('charge_count')) and result['charge_count'] == 2,
-        'ORACLE_CHARGE_COUNT',
-        'charge_count must equal 2',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('charge_total')) and result['charge_total'] == 200000,
-        'ORACLE_CHARGE_TOTAL',
-        'charge_total must equal 200000',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('billing_input_version')) and result['billing_input_version'] >= 1,
-        'ORACLE_BILLING_INPUT_VERSION',
-        'billing_input_version must be >= 1',
-    )
+
+    for key in REQUIRED_GATE_INT_KEYS:
+        if key not in result or not _is_real_int(result[key]):
+            raise CollectionError('SQL_INVALID_GATE_SCHEMA', f'Gate receipt missing/invalid integer field: {key}')
+    if not isinstance(result.get('lifecycle'), str):
+        raise CollectionError('SQL_INVALID_GATE_SCHEMA', 'Gate receipt missing/invalid lifecycle string')
+    if not isinstance(result.get('billing_current'), bool):
+        raise CollectionError('SQL_INVALID_GATE_SCHEMA', 'Gate receipt missing/invalid billing_current bool')
+    charges = result.get('charges')
+    if not isinstance(charges, list) or not all(_is_real_int(c) for c in charges):
+        raise CollectionError('SQL_INVALID_GATE_SCHEMA', 'Gate receipt missing/invalid charges int list')
+
+    _oracle_assert(result['players_present'] == 2, 'ORACLE_PLAYERS_PRESENT', 'players_present must equal 2')
+    _oracle_assert(result['revision_count'] == 1, 'ORACLE_REVISION_COUNT', 'revision_count must equal 1')
+    _oracle_assert(result['charge_count'] == 2, 'ORACLE_CHARGE_COUNT', 'charge_count must equal 2')
+    _oracle_assert(result['charge_total'] == 200000, 'ORACLE_CHARGE_TOTAL', 'charge_total must equal 200000')
+    _oracle_assert(result['billing_input_version'] >= 1, 'ORACLE_BILLING_INPUT_VERSION', 'billing_input_version must be >= 1')
 
     expected_lifecycle = 'in_progress' if action == 'offline' else 'completed'
     expected_version = 2 if action == 'offline' else 3
     expected_done = 0 if action == 'offline' else 1
 
-    _oracle_assert(result.get('lifecycle') == expected_lifecycle, 'ORACLE_LIFECYCLE', 'Unexpected session lifecycle')
-    _oracle_assert(_is_real_int(result.get('version')) and result['version'] == expected_version, 'ORACLE_VERSION', 'Unexpected session version')
+    _oracle_assert(result['lifecycle'] == expected_lifecycle, 'ORACLE_LIFECYCLE', 'Unexpected session lifecycle')
+    _oracle_assert(result['version'] == expected_version, 'ORACLE_VERSION', 'Unexpected session version')
+    _oracle_assert(result['completed_audits'] == expected_done, 'ORACLE_COMPLETED_AUDITS', 'completed_audits mismatch')
+    _oracle_assert(result['complete_operations'] == expected_done, 'ORACLE_COMPLETE_OPERATIONS', 'complete_operations mismatch')
+    _oracle_assert(result['owner_request_matched_pairs'] == expected_done, 'ORACLE_MATCHED_PAIRS', 'owner_request_matched_pairs mismatch')
+    _oracle_assert(result['unmapped_session_audits'] == 0, 'ORACLE_UNMAPPED_AUDITS', 'Unexpected unmapped audit event found for session')
+    _oracle_assert(result['orphan_session_operations'] == 0, 'ORACLE_ORPHAN_OPERATIONS', 'Unexpected orphan operation_requests row found for session')
     _oracle_assert(
-        _is_real_int(result.get('completed_audits')) and result['completed_audits'] == expected_done,
-        'ORACLE_COMPLETED_AUDITS',
-        'completed_audits mismatch',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('complete_operations')) and result['complete_operations'] == expected_done,
-        'ORACLE_COMPLETE_OPERATIONS',
-        'complete_operations mismatch',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('owner_request_matched_pairs')) and result['owner_request_matched_pairs'] == expected_done,
-        'ORACLE_MATCHED_PAIRS',
-        'owner_request_matched_pairs mismatch',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('unmapped_session_audits')) and result['unmapped_session_audits'] == 0,
-        'ORACLE_UNMAPPED_AUDITS',
-        'Unexpected unmapped audit event found for session',
-    )
-    _oracle_assert(
-        _is_real_int(result.get('total_session_audits'))
-        and _is_real_int(result.get('total_session_operations'))
-        and _is_real_int(result.get('matched_session_op_audit_pairs'))
-        and result['total_session_audits'] == result['total_session_operations']
-        and result['total_session_audits'] == result['matched_session_op_audit_pairs'],
+        result['total_session_audits'] == result['total_session_operations']
+        and result['total_session_audits'] == result['matched_session_op_audit_pairs']
+        and result['total_session_audits'] == result['distinct_mapped_audit_keys'],
         'ORACLE_SESSION_OP_AUDIT_INTEGRITY',
-        'Total session audits and composite operation pairs must match 1-to-1 with no extra operations',
+        'Total session audits and distinct composite operation pairs must form a strict 1-to-1 bijection',
     )
-    _oracle_assert(result.get('charges') == [100000, 100000], 'ORACLE_CHARGES', 'Unexpected charge split')
-    _oracle_assert(_is_real_int(result.get('payments')) and result['payments'] == 0, 'ORACLE_PAYMENTS', 'payments must be 0')
-    _oracle_assert(result.get('billing_current') is True, 'ORACLE_BILLING_CURRENT', 'billing_current must be true')
+    _oracle_assert(charges == [100000, 100000], 'ORACLE_CHARGES', 'Unexpected charge split')
+    _oracle_assert(result['payments'] == 0, 'ORACLE_PAYMENTS', 'payments must be 0')
+    _oracle_assert(result['billing_current'] is True, 'ORACLE_BILLING_CURRENT', 'billing_current must be true')
 
 
 def _parse_args(argv: list[str]) -> tuple[str, str, str | None, str | None]:
     if len(argv) < 3:
-        raise CollectionError('INVALID_ARGS', 'Usage: android_lifecycle_fixture.py <seed|offline|completed|cleanup> <label> [--run-id ID] [--expected-session-sha12 SHA12]')
+        raise CollectionError('INVALID_ARGS', 'Usage: android_lifecycle_fixture.py <preflight|seed|offline|completed|cleanup> <label> [--run-id ID] [--expected-session-sha12 SHA12]')
     action, label = argv[1], argv[2]
-    if action not in ('seed', 'offline', 'completed', 'cleanup'):
+    if action not in ('preflight', 'seed', 'offline', 'completed', 'cleanup'):
         raise CollectionError('INVALID_ACTION', 'Invalid action')
     if not LABEL_RE.fullmatch(label):
         raise CollectionError('INVALID_LABEL', 'Invalid owned label')
@@ -377,15 +596,24 @@ def _run_fixture(argv: list[str]) -> int:
     _ensure_safe_dir(build_dir)
     out_dir = build_dir / 'bh07-android-lifecycle'
     _ensure_safe_dir(out_dir)
+    private_dir = out_dir / 'private'
+    _ensure_safe_dir(private_dir)
+    _ensure_private_acl(private_dir, is_dir=True)
 
     docker_exe = _resolve_docker()
-    _verify_docker_target(docker_exe)
-    meta_path = out_dir / f'{label}-ownership.json'
+    db_container_id = _verify_docker_target(docker_exe)
 
-    with _LabelFileLock(out_dir, label):
+    if action == 'preflight':
+        print(json.dumps({'status': 'PASS', 'action': 'preflight', 'label': label, 'stack_verified': True}))
+        return 0
+
+    meta_path = private_dir / f'{label}-ownership.json'
+
+    with _LabelFileLock(private_dir, label):
         if action == 'seed':
             stale_candidates = [
                 meta_path,
+                out_dir / f'{label}-ownership.json',
                 out_dir / f'{label}-seed.json',
                 out_dir / f'{label}-offline-db.json',
                 out_dir / f'{label}-completed-db.json',
@@ -410,6 +638,7 @@ def _run_fixture(argv: list[str]) -> int:
 
             collision = _sql_json(
                 docker_exe,
+                db_container_id,
                 (
                     "SELECT json_build_object("
                     f"'count', (SELECT count(*) FROM sessions WHERE id='{sid}')+"
@@ -419,7 +648,9 @@ def _run_fixture(argv: list[str]) -> int:
                     ");"
                 ),
             )
-            if collision.get('count') != 0 or collision.get('title_count') != 0:
+            if not _is_real_int(collision.get('count')) or not _is_real_int(collision.get('title_count')):
+                raise CollectionError('SQL_INVALID_COLLISION_SCHEMA', 'Invalid collision preflight payload')
+            if collision['count'] != 0 or collision['title_count'] != 0:
                 raise CollectionError('PREFLIGHT_DB_COLLISION', 'Collision; no writes and no cleanup authorized')
 
             meta_record = {
@@ -438,6 +669,7 @@ def _run_fixture(argv: list[str]) -> int:
 
             _sql(
                 docker_exe,
+                db_container_id,
                 f"""BEGIN;
 INSERT INTO sessions(id,club_id,host_user_id,venue_id,title,description,starts_at,ends_at,capacity,court_count,visibility,lifecycle,approval_mode,fee_mode,version,billing_input_version)
 SELECT '{sid}','aaaaaaaa-1111-4111-8111-111111111111',id,'cccccccc-3333-4333-8333-333333333333','{SESSION_TITLE}','{marker}','2026-10-01 10:00:00+00','2026-10-01 12:00:00+00',8,2,'public','published','auto_confirm','split_actual',1,1 FROM auth.users WHERE email='ownera@example.test';
@@ -453,6 +685,7 @@ COMMIT;""",
 
             read_back = _sql_json(
                 docker_exe,
+                db_container_id,
                 (
                     "SELECT json_build_object("
                     f"'owned', description='{marker}',"
@@ -463,6 +696,12 @@ COMMIT;""",
                     f") FROM sessions WHERE id='{sid}';"
                 ),
             )
+            if (not isinstance(read_back.get('owned'), bool)
+                    or not isinstance(read_back.get('lifecycle'), str)
+                    or not _is_real_int(read_back.get('version'))
+                    or not _is_real_int(read_back.get('players'))
+                    or not _is_real_int(read_back.get('expense'))):
+                raise CollectionError('SQL_INVALID_READBACK_SCHEMA', 'Seed read-back payload missing required fields')
             _oracle_assert(
                 read_back
                 == {
@@ -535,16 +774,20 @@ COMMIT;""",
 
             owned = _sql_json(
                 docker_exe,
+                db_container_id,
                 (
                     "SELECT json_build_object('count',count(*),"
                     f"'owned',coalesce(bool_and(description='{marker}'),false)) "
                     f"FROM sessions WHERE id='{sid}';"
                 ),
             )
+            if not _is_real_int(owned.get('count')) or not isinstance(owned.get('owned'), bool):
+                raise CollectionError('SQL_INVALID_OWNED_SCHEMA', 'Invalid owned payload returned')
             _oracle_assert(owned == {'count': 1, 'owned': True}, 'ORACLE_OWNERSHIP', 'Refuse gate without exact owned fixture row')
 
             gate = _sql_json(
                 docker_exe,
+                db_container_id,
                 f"""{_session_audit_and_ops_ctes(sid)}
 SELECT json_build_object(
 'lifecycle', lifecycle,
@@ -576,15 +819,33 @@ SELECT json_build_object(
    AND o.request_id = sma.request_id
   WHERE sma.expected_op IS NOT NULL
 ),
+'distinct_mapped_audit_keys', (
+  SELECT count(*) FROM (
+    SELECT DISTINCT actor_user_id, expected_op, request_id
+    FROM session_mapped_audits
+    WHERE expected_op IS NOT NULL
+      AND actor_user_id IS NOT NULL
+      AND request_id IS NOT NULL
+  ) d
+),
 'total_session_operations', (SELECT count(*) FROM session_related_ops),
-'unmapped_session_audits', (SELECT count(*) FROM session_mapped_audits WHERE expected_op IS NULL),
+'orphan_session_operations', (
+  SELECT count(*) FROM session_related_ops sro
+  WHERE NOT EXISTS (
+    SELECT 1 FROM session_mapped_audits sma
+    WHERE sma.expected_op = sro.operation
+      AND sma.actor_user_id = sro.actor_user_id
+      AND sma.request_id = sro.request_id
+  )
+),
+'unmapped_session_audits', (SELECT count(*) FROM session_mapped_audits WHERE expected_op IS NULL OR actor_user_id IS NULL OR request_id IS NULL),
 'charges', (SELECT coalesce(json_agg(amount_due_vnd ORDER BY amount_due_vnd), '[]'::json) FROM session_charges WHERE revision_id IN (SELECT id FROM charge_revisions WHERE session_id='{sid}' AND status='active')),
 'payments', (SELECT count(*) FROM payments WHERE session_player_id IN (SELECT id FROM session_players WHERE session_id='{sid}')),
 'billing_current', EXISTS(SELECT 1 FROM charge_revisions WHERE session_id='{sid}' AND status='active' AND source_version=sessions.billing_input_version)
 ) FROM sessions WHERE id='{sid}' AND description='{marker}';""",
             )
-            _write_json_atomic(out_dir / f'{label}-{action}-db.json', gate)
             validate_gate(gate, action)
+            _write_json_atomic(out_dir / f'{label}-{action}-db.json', gate)
             out_payload = {
                 'status': 'PASS',
                 'label': label,
@@ -608,6 +869,7 @@ SELECT json_build_object(
 
         owned = _sql_json(
             docker_exe,
+            db_container_id,
             (
                 "SELECT json_build_object('count',count(*),"
                 f"'owned',coalesce(bool_and(description='{marker}'),false)) "
@@ -615,53 +877,64 @@ SELECT json_build_object(
             ),
         )
         owned_count = owned.get('count')
-        if not _is_real_int(owned_count):
-            raise CollectionError('SQL_INVALID_OWNED_COUNT', 'Invalid owned count returned')
+        if not _is_real_int(owned_count) or not isinstance(owned.get('owned'), bool):
+            raise CollectionError('SQL_INVALID_OWNED_COUNT', 'Invalid owned count payload returned')
         if owned_count > 0:
             _oracle_assert(owned == {'count': 1, 'owned': True}, 'ORACLE_UNOWNED_ROW', 'Refuse cleanup without exact owned fixture row')
 
-        captured = _sql_json(
+        # AN3: Single atomic transaction locks FOR UPDATE BEFORE checking marker,
+        # handles vanished owned row explicitly, captures composite PK targets under lock,
+        # deletes using that exact set, and returns the exact captured targets.
+        expect_owned_flag = 1 if owned_count > 0 else 0
+        tx_out = _sql_json(
             docker_exe,
-            f"""{_session_audit_and_ops_ctes(sid)}
-SELECT json_build_object(
-  'targets',
-  coalesce((SELECT json_agg(json_build_object('actor_user_id', actor_user_id::text, 'operation', operation, 'request_id', request_id::text)) FROM session_related_ops), '[]'::json)
-);
-""",
-        )
-        raw_targets = captured.get('targets') if isinstance(captured.get('targets'), list) else []
-        target_tuples: list[tuple[str, str, str]] = []
-        for item in raw_targets:
-            if not isinstance(item, dict):
-                continue
-            act = str(uuid.UUID(item['actor_user_id']))
-            op = str(item['operation'])
-            req = str(uuid.UUID(item['request_id']))
-            if not OP_NAME_RE.fullmatch(op):
-                raise CollectionError('INVALID_CAPTURED_OP', 'Invalid captured operation name')
-            target_tuples.append((act, op, req))
-
-        if owned_count == 1 or len(target_tuples) > 0:
-            _sql(
-                docker_exe,
-                f"""BEGIN;
+            db_container_id,
+            f"""BEGIN;
 DO $$
+DECLARE
+  v_desc text;
 BEGIN
-  IF EXISTS(SELECT 1 FROM sessions WHERE id='{sid}' AND coalesce(description,'') <> '{marker}') THEN
-    RAISE EXCEPTION 'ownership mismatch';
+  SELECT description INTO v_desc FROM sessions WHERE id='{sid}' FOR UPDATE;
+  IF FOUND THEN
+    IF coalesce(v_desc, '') <> '{marker}' THEN
+      RAISE EXCEPTION 'ownership mismatch';
+    END IF;
+  ELSIF {expect_owned_flag} = 1 THEN
+    RAISE EXCEPTION 'owned session vanished before cleanup lock';
   END IF;
-  PERFORM id FROM sessions WHERE id='{sid}' AND description='{marker}' FOR UPDATE;
 END $$;
+CREATE TEMP TABLE _bh07_op_targets ON COMMIT DROP AS
 {_session_audit_and_ops_ctes(sid)}
+SELECT DISTINCT actor_user_id, operation, request_id
+FROM session_related_ops;
 DELETE FROM operation_requests o
-USING session_related_ops s
+USING _bh07_op_targets s
 WHERE o.actor_user_id = s.actor_user_id
   AND o.operation = s.operation
   AND o.request_id = s.request_id;
 DELETE FROM audit_events WHERE session_id='{sid}';
 DELETE FROM sessions WHERE id='{sid}' AND description='{marker}';
+SELECT json_build_object(
+  'targets',
+  coalesce((SELECT json_agg(json_build_object('actor_user_id', actor_user_id::text, 'operation', operation, 'request_id', request_id::text)) FROM _bh07_op_targets), '[]'::json)
+);
 COMMIT;""",
-            )
+        )
+        if 'targets' not in tx_out or not isinstance(tx_out['targets'], list):
+            raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup transaction missing valid targets list')
+        target_tuples: list[tuple[str, str, str]] = []
+        for item in tx_out['targets']:
+            if not isinstance(item, dict):
+                raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup target entry must be a JSON object')
+            try:
+                act = str(uuid.UUID(str(item['actor_user_id'])))
+                op = str(item['operation'])
+                req = str(uuid.UUID(str(item['request_id'])))
+            except (KeyError, ValueError, TypeError) as exc:
+                raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup target entry missing valid composite PK fields') from exc
+            if not OP_NAME_RE.fullmatch(op):
+                raise CollectionError('INVALID_CAPTURED_OP', 'Invalid captured operation name')
+            target_tuples.append((act, op, req))
 
         if target_tuples:
             values_sql = ', '.join(f"('{a}'::uuid, '{o}', '{r}'::uuid)" for a, o, r in target_tuples)
@@ -671,6 +944,7 @@ COMMIT;""",
 
         remaining = _sql_json(
             docker_exe,
+            db_container_id,
             f"""SELECT json_build_object(
 'sessions', (SELECT count(*) FROM sessions WHERE id='{sid}'),
 'players', (SELECT count(*) FROM session_players WHERE session_id='{sid}'),
@@ -687,13 +961,15 @@ COMMIT;""",
 )
 );""",
         )
+        if set(remaining.keys()) != set(REQUIRED_CLEANUP_KEYS) or not all(_is_real_int(remaining[k]) for k in REQUIRED_CLEANUP_KEYS):
+            raise CollectionError('SQL_INVALID_CLEANUP_SCHEMA', 'Cleanup remaining payload missing required integer counters')
         _oracle_assert(
-            all(_is_real_int(v) and v == 0 for v in remaining.values()),
+            all(remaining[k] == 0 for k in REQUIRED_CLEANUP_KEYS),
             'ORACLE_CLEANUP_LEFTOVER',
             'Cleanup verification found remaining fixture rows',
         )
 
-        # AN9: Scrub raw UUIDs and marker from ownership receipt once DB absence is verified.
+        # AN9: Scrub raw UUIDs and marker from ownership receipt ONLY after verified absence.
         scrubbed_meta = {
             'run_id': stored_run_id,
             'session_sha12': sid_sha12,

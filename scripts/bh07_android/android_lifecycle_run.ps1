@@ -8,6 +8,7 @@
     [string]$ExpectedAvdName = 'bh07_api36',
     [string]$ExpectedApkRelPath = 'build/app/outputs/flutter-apk/app-debug.apk',
     [string]$LocalRuntimeConfigRelPath = '.build/android-local-runtime/flutter-local.json',
+    [string]$ApkBuildManifestRelPath = '.build/android-local-runtime/android-apk-manifest.json',
     [string]$OwnerEmail = 'ownera@example.test',
     [string]$OwnerPassword = '',
     [string]$StepTimeoutMs = '25000',
@@ -236,17 +237,50 @@ function Test-AndroidExactInt {
 
 function Invoke-AndroidFixtureCommand {
     param(
-        [string]$Action,
-        [string]$FixtureLabel,
-        [string]$FixtureScriptFullPath,
-        [string]$RepoRoot,
+        [string]$Action = '',
+        [string]$FixtureLabel = '',
+        [string]$FixtureScriptFullPath = '',
+        [string]$RepoRoot = '',
         [string[]]$ExtraArgs = @(),
         [string]$PythonExe = 'python',
         [int]$TimeoutSec = 30,
+        [switch]$StartOnly,
+        [object]$AsyncHandle = $null,
         [scriptblock]$InjectedFixtureRunner = $null
     )
+    if ($null -ne $AsyncHandle) {
+        $proc = $AsyncHandle.Proc
+        $outTask = $AsyncHandle.OutTask
+        $errTask = $AsyncHandle.ErrTask
+        $timedOut = $false
+        try {
+            if (-not $proc.HasExited) {
+                $elapsedSec = ([datetime]::UtcNow - [datetime]$AsyncHandle.StartedUtc).TotalSeconds
+                $remMs = [Math]::Max(1, [int][Math]::Floor(($TimeoutSec - $elapsedSec) * 1000))
+                if (-not $proc.WaitForExit($remMs)) {
+                    $timedOut = $true
+                    try { $proc.Kill($true) } catch {}
+                    try { $proc.WaitForExit(2000) | Out-Null } catch {}
+                }
+            }
+            if ($timedOut) {
+                return [pscustomobject]@{ ExitCode = -1; StdOut = ''; StdErr = ''; TimedOut = $true }
+            }
+            [void]$outTask.Wait(2000)
+            [void]$errTask.Wait(2000)
+            return [pscustomobject]@{
+                ExitCode = [int]$proc.ExitCode
+                StdOut   = $outTask.Result
+                StdErr   = $errTask.Result
+                TimedOut = $false
+            }
+        } finally {
+            $proc.Dispose()
+        }
+    }
+
     $argv = @('-I', $FixtureScriptFullPath, $Action, $FixtureLabel) + $ExtraArgs
-    if ($null -ne $InjectedFixtureRunner) {
+    if ((-not $StartOnly) -and ($null -ne $InjectedFixtureRunner)) {
         $res = & $InjectedFixtureRunner $Action $FixtureLabel $FixtureScriptFullPath $RepoRoot ($TimeoutSec * 1000) $ExtraArgs
         return [pscustomobject]@{
             ExitCode = [int]$res.ExitCode
@@ -274,31 +308,20 @@ function Invoke-AndroidFixtureCommand {
     }
     $proc = [System.Diagnostics.Process]::new()
     $proc.StartInfo = $psi
-    try {
-        [void]$proc.Start()
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-            try { $proc.Kill($true) } catch {}
-            try { $proc.WaitForExit(2000) | Out-Null } catch {}
-            return [pscustomobject]@{
-                ExitCode = -1
-                StdOut   = ''
-                StdErr   = ''
-                TimedOut = $true
-            }
-        }
-        [void]$outTask.Wait(2000)
-        [void]$errTask.Wait(2000)
-        return [pscustomobject]@{
-            ExitCode = [int]$proc.ExitCode
-            StdOut   = $outTask.Result
-            StdErr   = $errTask.Result
-            TimedOut = $false
-        }
-    } finally {
-        $proc.Dispose()
+    [void]$proc.Start()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $handle = [pscustomobject]@{
+        Proc       = $proc
+        OutTask    = $outTask
+        ErrTask    = $errTask
+        StartedUtc = [datetime]::UtcNow
+        TimeoutSec = $TimeoutSec
     }
+    if ($StartOnly) {
+        return $handle
+    }
+    return (Invoke-AndroidFixtureCommand -AsyncHandle $handle -TimeoutSec $TimeoutSec)
 }
 
 function Parse-StrictSingleJsonObject {
@@ -366,32 +389,70 @@ function Test-AndroidGateOutcome {
         return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
     }
 
-    $expLifecycle = if ($ExpectedAction -ceq 'offline') { 'in_progress' } else { 'completed' }
-    $expVersion = if ($ExpectedAction -ceq 'offline') { 2L } else { 3L }
-    $expDone = if ($ExpectedAction -ceq 'offline') { 0L } else { 1L }
-
-    $strChecks = @(
-        @{ Key = 'label'; Expected = $ExpectedFixtureLabel },
-        @{ Key = 'stage'; Expected = $ExpectedAction },
-        @{ Key = 'db_gate'; Expected = 'PASS' },
-        @{ Key = 'lifecycle'; Expected = $expLifecycle }
-    )
-    foreach ($sc in $strChecks) {
-        if ((-not $obj.Contains($sc.Key)) -or ($obj[$sc.Key] -isnot [string]) -or ($obj[$sc.Key] -cne $sc.Expected)) {
-            return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
+    # AN11: Validate schema, types, and identity FIRST => malformed/unauthentic receipt is ERROR (exit 1), not oracle FAIL (exit 2).
+    $reqStrKeys = @('status', 'label', 'stage', 'db_gate', 'lifecycle', 'session_sha12', 'run_id')
+    if ($ExpectedAction -ceq 'completed') {
+        $reqStrKeys += @('request_id_continuity', 'payload_continuity')
+    }
+    foreach ($rk in $reqStrKeys) {
+        if ((-not $obj.Contains($rk)) -or ($obj[$rk] -isnot [string])) {
+            return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
         }
     }
-    if ((-not $obj.Contains('session_sha12')) -or ($obj['session_sha12'] -isnot [string]) -or ($obj['session_sha12'] -cnotmatch '\A[0-9a-f]{12}\z')) {
-        return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
+    if (($obj['status'] -cne 'PASS') -or ($obj['db_gate'] -cne 'PASS') -or
+        ($obj['label'] -cne $ExpectedFixtureLabel) -or ($obj['stage'] -cne $ExpectedAction) -or
+        ($obj['session_sha12'] -cnotmatch '\A[0-9a-f]{12}\z')) {
+        return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
     }
     if (-not [string]::IsNullOrEmpty($ExpectedSessionSha12) -and ($obj['session_sha12'] -cne $ExpectedSessionSha12)) {
         return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_SESSION_SHA12_MISMATCH'; summary = $null }
     }
-    if (-not [string]::IsNullOrEmpty($ExpectedRunId) -and ((-not $obj.Contains('run_id')) -or ([string]$obj['run_id'] -cne $ExpectedRunId))) {
+    if (-not [string]::IsNullOrEmpty($ExpectedRunId) -and ($obj['run_id'] -cne $ExpectedRunId)) {
         return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_RUN_ID_MISMATCH'; summary = $null }
     }
+    if ($ExpectedAction -ceq 'completed') {
+        if ($obj['request_id_continuity'] -cne 'not_observed_ui_only' -or $obj['payload_continuity'] -cne 'not_observed_ui_only') {
+            return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+        }
+    }
 
-    $intChecks = @(
+    $reqIntKeys = @(
+        'version', 'billing_input_version', 'players_present', 'revision_count',
+        'charge_count', 'charge_total', 'completed_audits', 'complete_operations',
+        'owner_request_matched_pairs', 'total_session_audits', 'total_session_operations',
+        'matched_session_op_audit_pairs', 'distinct_mapped_audit_keys',
+        'orphan_session_operations', 'unmapped_session_audits', 'payments'
+    )
+    foreach ($ik in $reqIntKeys) {
+        if ((-not $obj.Contains($ik)) -or (-not (Test-AndroidExactInt -Val $obj[$ik]))) {
+            return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+        }
+    }
+    if ((-not $obj.Contains('billing_current')) -or ($obj['billing_current'] -isnot [bool])) {
+        return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+    }
+    if (-not $obj.Contains('charges')) {
+        return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+    }
+    $ch = $obj['charges']
+    if (($null -eq $ch) -or (-not (($ch -is [System.Array]) -or ($ch -is [System.Collections.IList])))) {
+        return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+    }
+    foreach ($cv in $ch) {
+        if (-not (Test-AndroidExactInt -Val $cv)) {
+            return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
+        }
+    }
+
+    # Oracle value checks (only after receipt schema/types/identity are authenticated) => FAIL (exit 2)
+    $expLifecycle = if ($ExpectedAction -ceq 'offline') { 'in_progress' } else { 'completed' }
+    $expVersion = if ($ExpectedAction -ceq 'offline') { 2L } else { 3L }
+    $expDone = if ($ExpectedAction -ceq 'offline') { 0L } else { 1L }
+
+    if ($obj['lifecycle'] -cne $expLifecycle) {
+        return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
+    }
+    $intValueChecks = @(
         @{ Key = 'version'; Expected = $expVersion; Min = $null },
         @{ Key = 'billing_input_version'; Expected = $null; Min = 1L },
         @{ Key = 'players_present'; Expected = 2L; Min = $null },
@@ -402,52 +463,29 @@ function Test-AndroidGateOutcome {
         @{ Key = 'complete_operations'; Expected = $expDone; Min = $null },
         @{ Key = 'owner_request_matched_pairs'; Expected = $expDone; Min = $null },
         @{ Key = 'unmapped_session_audits'; Expected = 0L; Min = $null },
+        @{ Key = 'orphan_session_operations'; Expected = 0L; Min = $null },
         @{ Key = 'total_session_audits'; Expected = $null; Min = 0L },
         @{ Key = 'total_session_operations'; Expected = $null; Min = 0L },
         @{ Key = 'matched_session_op_audit_pairs'; Expected = $null; Min = 0L },
+        @{ Key = 'distinct_mapped_audit_keys'; Expected = $null; Min = 0L },
         @{ Key = 'payments'; Expected = 0L; Min = $null }
     )
-    foreach ($ic in $intChecks) {
-        if (-not $obj.Contains($ic.Key)) {
+    foreach ($ic in $intValueChecks) {
+        $iv = [int64]$obj[$ic.Key]
+        if ($null -ne $ic.Expected -and ($iv -ne [int64]$ic.Expected)) {
             return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
         }
-        $iv = $obj[$ic.Key]
-        if (-not (Test-AndroidExactInt -Val $iv)) {
-            return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-        }
-        if ($null -ne $ic.Expected -and ([int64]$iv -ne [int64]$ic.Expected)) {
-            return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-        }
-        if ($null -ne $ic.Min -and ([int64]$iv -lt [int64]$ic.Min)) {
+        if ($null -ne $ic.Min -and ($iv -lt [int64]$ic.Min)) {
             return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
         }
     }
-
     if (([int64]$obj['total_session_audits'] -ne [int64]$obj['total_session_operations']) -or
-        ([int64]$obj['total_session_audits'] -ne [int64]$obj['matched_session_op_audit_pairs'])) {
+        ([int64]$obj['total_session_audits'] -ne [int64]$obj['matched_session_op_audit_pairs']) -or
+        ([int64]$obj['total_session_audits'] -ne [int64]$obj['distinct_mapped_audit_keys'])) {
         return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
     }
-
-    if ($ExpectedAction -ceq 'completed') {
-        if ($obj['request_id_continuity'] -cne 'not_observed_ui_only' -or $obj['payload_continuity'] -cne 'not_observed_ui_only') {
-            return [ordered]@{ gate_ok = $false; category = 'ERROR'; gate_error = 'GATE_OUTPUT_INVALID'; summary = $null }
-        }
-    }
-
-    if ((-not $obj.Contains('billing_current')) -or ($obj['billing_current'] -isnot [bool]) -or ($obj['billing_current'] -ne $true)) {
+    if ($obj['billing_current'] -ne $true -or $ch.Count -ne 2 -or ([int64]$ch[0] -ne 100000L) -or ([int64]$ch[1] -ne 100000L)) {
         return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-    }
-    if (-not $obj.Contains('charges')) {
-        return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-    }
-    $ch = $obj['charges']
-    if (($null -eq $ch) -or (-not (($ch -is [System.Array]) -or ($ch -is [System.Collections.IList]))) -or ($ch.Count -ne 2)) {
-        return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-    }
-    foreach ($cv in $ch) {
-        if ((-not (Test-AndroidExactInt -Val $cv)) -or ([int64]$cv -ne 100000L)) {
-            return [ordered]@{ gate_ok = $false; category = 'FAIL'; gate_error = 'GATE_RESULT_MISMATCH'; summary = $null }
-        }
     }
 
     $normalized = [ordered]@{
@@ -468,11 +506,35 @@ function Test-AndroidGateOutcome {
         total_session_audits           = [int64]$obj['total_session_audits']
         total_session_operations       = [int64]$obj['total_session_operations']
         matched_session_op_audit_pairs = [int64]$obj['matched_session_op_audit_pairs']
+        distinct_mapped_audit_keys     = [int64]$obj['distinct_mapped_audit_keys']
+        orphan_session_operations      = [int64]$obj['orphan_session_operations']
         unmapped_session_audits        = [int64]$obj['unmapped_session_audits']
         payments                       = [int64]$obj['payments']
         billing_current                = [bool]$obj['billing_current']
     }
     return [ordered]@{ gate_ok = $true; category = 'PASS'; gate_error = $null; summary = $normalized }
+}
+
+function Complete-AndroidGateEvaluation {
+    param(
+        [string]$ExpectedAction,
+        [string]$ExpectedFixtureLabel,
+        [string]$ExpectedSessionSha12,
+        [string]$ExpectedRunId,
+        $ProcResult,
+        [System.Collections.IDictionary]$GateReceipt,
+        [string]$LabelPrefix = 'DB gate'
+    )
+    $eval = Test-AndroidGateOutcome -ExpectedAction $ExpectedAction -ExpectedFixtureLabel $ExpectedFixtureLabel -ExpectedSessionSha12 $ExpectedSessionSha12 -ExpectedRunId $ExpectedRunId -ProcResult $ProcResult
+    $GateReceipt.gate_ok = $eval.gate_ok
+    $GateReceipt.gate_error = $eval.gate_error
+    $GateReceipt.counts = $eval.summary
+    if (-not $eval.gate_ok) {
+        if ($eval.category -ceq 'ERROR') {
+            Fail-RunnerGuard $eval.gate_error "$LabelPrefix collection failed"
+        }
+        Fail-LifecycleCheck $eval.gate_error "$LabelPrefix failed"
+    }
 }
 
 function Get-AndroidReverse54321Snapshot {
@@ -537,6 +599,10 @@ function Remove-AndroidReverse54321 {
         [string]$DeviceSerial,
         [scriptblock]$InjectedAdbRunner = $null
     )
+    $present = Get-AndroidReverse54321Snapshot -AdbExe $AdbExe -DeviceSerial $DeviceSerial -InjectedAdbRunner $InjectedAdbRunner
+    if (-not $present) {
+        return
+    }
     $res = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('reverse', '--remove', 'tcp:54321') -TimeoutMs 10000 -ActionTag 'reverse-remove' -InjectedAdbRunner $InjectedAdbRunner
     if ($res.ExitCode -ne 0) {
         Fail-AndroidUi 'UI_ADB_COMMAND_FAILED' 'adb reverse --remove tcp:54321 failed'
@@ -596,26 +662,109 @@ function Get-ScopedPlayerRowRegion {
     }
 
     $viewportBottom = [int][Math]::Floor($UiTree.ScreenHeight * 0.92)
-    $boundaryTop = $viewportBottom
+    $maxRowHeight = [Math]::Min(650, [int][Math]::Floor($UiTree.ScreenHeight * 0.45))
+    $otherPlayers = @($AllPlayerNames | Where-Object { $_ -cne $PlayerName })
+    $headerRx = '^(?:Tổng kết buổi|Tài chính|Chốt phí|Chi phí|Danh sách đăng ký)'
 
-    foreach ($other in $AllPlayerNames) {
-        if ($other -ceq $PlayerName) { continue }
-        foreach ($on in @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $other)) {
-            if ($on.Bounds.top -gt $pNode.Bounds.top -and $on.Bounds.top -lt $boundaryTop) {
-                $boundaryTop = [int]$on.Bounds.top
+    # Prefer strict Android UI hierarchy container scoping when a row wrapper node encloses one player row.
+    $byId = @{}
+    $childrenByParent = @{}
+    foreach ($n in $UiTree.Nodes) {
+        $byId[[int]$n.NodeId] = $n
+        $pidInt = [int]$n.ParentId
+        if (-not $childrenByParent.ContainsKey($pidInt)) {
+            $childrenByParent[$pidInt] = [System.Collections.Generic.List[object]]::new()
+        }
+        [void]$childrenByParent[$pidInt].Add($n)
+    }
+
+    $ancId = [int]$pNode.ParentId
+    while ($ancId -ge 0 -and $byId.ContainsKey($ancId)) {
+        $anc = $byId[$ancId]
+        if ($anc.Bounds.bounds_valid -and $anc.Bounds.top -ge 0 -and $anc.Bounds.bottom -le $viewportBottom -and $anc.Bounds.height -le $maxRowHeight) {
+            $descNodes = [System.Collections.Generic.List[object]]::new()
+            $descIds = [System.Collections.Generic.HashSet[int]]::new()
+            $queue = [System.Collections.Generic.Queue[int]]::new()
+            $queue.Enqueue([int]$anc.NodeId)
+            while ($queue.Count -gt 0) {
+                $curId = $queue.Dequeue()
+                if ($descIds.Add($curId) -and $byId.ContainsKey($curId)) {
+                    [void]$descNodes.Add($byId[$curId])
+                    if ($childrenByParent.ContainsKey($curId)) {
+                        foreach ($ch in $childrenByParent[$curId]) {
+                            $queue.Enqueue([int]$ch.NodeId)
+                        }
+                    }
+                }
+            }
+            $hasHeader = $false
+            $hasPeer = $false
+            $statusCount = 0
+            foreach ($dn in $descNodes) {
+                $descText = ([string]$dn.ContentDesc).Trim()
+                if ($descText -cmatch $headerRx) { $hasHeader = $true; break }
+                if ($otherPlayers -contains $descText) { $hasPeer = $true; break }
+                if ($descText -cmatch '^Đã xác nhận') { $statusCount++ }
+            }
+            if ((-not $hasHeader) -and (-not $hasPeer) -and ($statusCount -eq 1)) {
+                return [ordered]@{
+                    Node          = $pNode
+                    MinTop        = [int]$anc.Bounds.top
+                    MaxTop        = [int]$anc.Bounds.bottom
+                    DescendantIds = $descIds
+                }
+            }
+        }
+        $ancId = [int]$anc.ParentId
+    }
+
+    # Bounded flat-tree fallback: require an explicit closed lower boundary when any peer label is missing.
+    $boundaryTop = $viewportBottom
+    $hasLowerBoundary = $false
+    $peersMissing = 0
+
+    foreach ($other in $otherPlayers) {
+        $otherNodes = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $other)
+        if ($otherNodes.Count -eq 0) {
+            $peersMissing++
+            continue
+        }
+        foreach ($on in $otherNodes) {
+            if ($on.Bounds.bounds_valid -and $on.Bounds.top -gt $pNode.Bounds.top) {
+                if ($on.Bounds.top -le $viewportBottom) {
+                    $hasLowerBoundary = $true
+                }
+                if ($on.Bounds.top -lt $boundaryTop) {
+                    $boundaryTop = [int]$on.Bounds.top
+                }
             }
         }
     }
-    foreach ($sep in @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc '^(?:Tổng kết buổi|Tài chính|Chốt phí|Chi phí)')) {
-        if ($sep.Bounds.top -gt $pNode.Bounds.top -and $sep.Bounds.top -lt $boundaryTop) {
-            $boundaryTop = [int]$sep.Bounds.top
+    foreach ($sep in @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc $headerRx)) {
+        if ($sep.Bounds.bounds_valid -and $sep.Bounds.top -gt $pNode.Bounds.top -and $sep.Bounds.top -le $viewportBottom) {
+            $hasLowerBoundary = $true
+            if ($sep.Bounds.top -lt $boundaryTop) {
+                $boundaryTop = [int]$sep.Bounds.top
+            }
         }
     }
 
+    if ((-not $hasLowerBoundary) -and ($peersMissing -gt 0)) {
+        return $null
+    }
+    if ($boundaryTop -le $pNode.Bounds.top) {
+        return $null
+    }
+    $statusInBand = @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc '^Đã xác nhận' -MinTop $pNode.Bounds.top -MaxBottom $boundaryTop)
+    if ($statusInBand.Count -ne 1) {
+        return $null
+    }
+
     return [ordered]@{
-        Node   = $pNode
-        MinTop = [int]$pNode.Bounds.top
-        MaxTop = [int]$boundaryTop
+        Node          = $pNode
+        MinTop        = [int]$pNode.Bounds.top
+        MaxTop        = [int]$boundaryTop
+        DescendantIds = $null
     }
 }
 
@@ -629,43 +778,58 @@ function Complete-PlayerCheckIn {
         [int]$StepTimeoutMs,
         [Nullable[datetime]]$DeadlineUtc = $null,
         [scriptblock]$InjectedAdbRunner,
-        [scriptblock]$SleepBlock
+        [scriptblock]$SleepBlock,
+        [scriptblock]$UtcNowBlock = $null
     )
     $allPlayers = @($PeerPlayerNames)
     if ($allPlayers -notcontains $PlayerName) { $allPlayers += $PlayerName }
     if (-not [string]::IsNullOrWhiteSpace($NextPlayerName) -and ($allPlayers -notcontains $NextPlayerName)) { $allPlayers += $NextPlayerName }
 
-    $sharedDeadline = if ($null -ne $DeadlineUtc) { [datetime]$DeadlineUtc } else { [datetime]::UtcNow.AddMilliseconds([Math]::Max(500, $StepTimeoutMs)) }
+    $nowFn = if ($null -ne $UtcNowBlock) { $UtcNowBlock } else { { [datetime]::UtcNow } }
+    $sharedDeadline = if ($null -ne $DeadlineUtc) { [datetime]$DeadlineUtc } else { (& $nowFn).AddMilliseconds([Math]::Max(500, $StepTimeoutMs)) }
     $chosenBtn = $null
     $alreadyPresent = $false
 
     for ($scrollAttempt = 0; $scrollAttempt -le 5; $scrollAttempt++) {
-        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc $sharedDeadline -WaitTag "checkin_find:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner
+        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc $sharedDeadline -WaitTag "checkin_find:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $UtcNowBlock
+        $viewportBottom = [int][Math]::Floor($tree.ScreenHeight * 0.92)
         $region = Get-ScopedPlayerRowRegion -UiTree $tree -PlayerName $PlayerName -AllPlayerNames $allPlayers
         if ($null -ne $region) {
-            $presentMatches = @(Find-AndroidUiNodes -UiTree $tree -RegexContentDesc 'Đã xác nhận · Có mặt' -MinTop $region.MinTop -MaxBottom $region.MaxTop)
-            $btnMatches = @(Find-AndroidUiNodes -UiTree $tree -ExactContentDesc 'Có mặt' -RequireClickable -RequireEnabled -MinTop $region.MinTop -MaxBottom $region.MaxTop | Where-Object {
-                $_.Bounds.bounds_valid -and $_.Bounds.height -ge 24 -and $_.Bounds.bottom -le $region.MaxTop
+            $presentMatches = @(Find-AndroidUiNodes -UiTree $tree -RegexContentDesc 'Đã xác nhận · Có mặt' -MinTop $region.MinTop -MaxBottom $region.MaxTop | Where-Object {
+                ($null -eq $region.DescendantIds) -or $region.DescendantIds.Contains([int]$_.NodeId)
             })
+            $btnMatches = @(Find-AndroidUiNodes -UiTree $tree -ExactContentDesc 'Có mặt' -RequireClickable -RequireEnabled -MinTop $region.MinTop -MaxBottom $region.MaxTop | Where-Object {
+                (($null -eq $region.DescendantIds) -or $region.DescendantIds.Contains([int]$_.NodeId)) -and
+                $_.Bounds.bounds_valid -and $_.Bounds.height -ge 48 -and $_.Bounds.bottom -le $region.MaxTop -and $_.Bounds.bottom -lt $viewportBottom
+            })
+            if (($presentMatches.Count -ge 1) -and ($btnMatches.Count -ge 1)) {
+                Fail-LifecycleCheck 'UI_NODE_AMBIGUOUS' "Row for $PlayerName showed both checked-in status and active 'Có mặt' button"
+            }
             if ($btnMatches.Count -gt 1) {
                 Fail-LifecycleCheck 'UI_NODE_AMBIGUOUS' "Multiple 'Có mặt' buttons inside row for $PlayerName"
             }
             if ($btnMatches.Count -eq 1) {
+                if ((& $nowFn) -gt $sharedDeadline) {
+                    Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Check-in deadline exceeded matching $PlayerName"
+                }
                 $chosenBtn = $btnMatches[0]
                 break
             }
             if ($presentMatches.Count -eq 1) {
+                if ((& $nowFn) -gt $sharedDeadline) {
+                    Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Check-in deadline exceeded verifying $PlayerName"
+                }
                 $alreadyPresent = $true
                 break
             }
         }
         if ($scrollAttempt -lt 5) {
-            $swipeBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 5000 -TimeoutTag "checkin_scroll:$PlayerName"
+            $swipeBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 5000 -TimeoutTag "checkin_scroll:$PlayerName" -UtcNowBlock $UtcNowBlock
             $cx = [int][Math]::Floor($tree.ScreenWidth / 2.0)
             $yHigh = [int][Math]::Floor($tree.ScreenHeight * 0.72)
             $yLow = [int][Math]::Floor($tree.ScreenHeight * 0.30)
-            Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yHigh -X2 $cx -Y2 $yLow -DurationMs 280 -TimeoutMs $swipeBudget -InjectedAdbRunner $InjectedAdbRunner
-            $sleepBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 250 -TimeoutTag "checkin_wait:$PlayerName"
+            Invoke-AndroidSwipe -AdbExe $AdbExe -DeviceSerial $DeviceSerial -X1 $cx -Y1 $yHigh -X2 $cx -Y2 $yLow -DurationMs 280 -TimeoutMs $swipeBudget -DeadlineUtc $sharedDeadline -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $UtcNowBlock
+            $sleepBudget = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs 250 -TimeoutTag "checkin_wait:$PlayerName" -UtcNowBlock $UtcNowBlock
             & $SleepBlock ([Math]::Min(250, $sleepBudget))
         }
     }
@@ -676,15 +840,19 @@ function Complete-PlayerCheckIn {
     if ($null -eq $chosenBtn) {
         Fail-LifecycleCheck 'UI_NODE_NOT_FOUND' "Check-in button 'Có mặt' not cleanly visible for $PlayerName"
     }
-    Invoke-AndroidTapNode -AdbExe $AdbExe -DeviceSerial $DeviceSerial -Node $chosenBtn -TargetTag "checkin:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner
+    Invoke-AndroidTapNode -AdbExe $AdbExe -DeviceSerial $DeviceSerial -Node $chosenBtn -TimeoutMs $StepTimeoutMs -DeadlineUtc $sharedDeadline -TargetTag "checkin:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $UtcNowBlock
 
-    $remAfterTap = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs $StepTimeoutMs -TimeoutTag "checked_in:$PlayerName"
-    $null = Wait-AndroidUiCondition -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $remAfterTap -WaitTag "checked_in:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $SleepBlock -Condition ({
+    $remAfterTap = Get-RemainingDeadlineMs -DeadlineUtc $sharedDeadline -DefaultTimeoutMs $StepTimeoutMs -TimeoutTag "checked_in:$PlayerName" -UtcNowBlock $UtcNowBlock
+    $null = Wait-AndroidUiCondition -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $remAfterTap -DeadlineUtc $sharedDeadline -WaitTag "checked_in:$PlayerName" -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $SleepBlock -UtcNowBlock $UtcNowBlock -Condition ({
         param($t)
         $reg = Get-ScopedPlayerRowRegion -UiTree $t -PlayerName $PlayerName -AllPlayerNames $allPlayers
         if ($null -eq $reg) { return $false }
-        $stillBtn = @(Find-AndroidUiNodes -UiTree $t -ExactContentDesc 'Có mặt' -RequireClickable -MinTop $reg.MinTop -MaxBottom $reg.MaxTop)
-        $presentText = @(Find-AndroidUiNodes -UiTree $t -RegexContentDesc 'Đã xác nhận · Có mặt' -MinTop $reg.MinTop -MaxBottom $reg.MaxTop)
+        $stillBtn = @(Find-AndroidUiNodes -UiTree $t -ExactContentDesc 'Có mặt' -RequireClickable -MinTop $reg.MinTop -MaxBottom $reg.MaxTop | Where-Object {
+            ($null -eq $reg.DescendantIds) -or $reg.DescendantIds.Contains([int]$_.NodeId)
+        })
+        $presentText = @(Find-AndroidUiNodes -UiTree $t -RegexContentDesc 'Đã xác nhận · Có mặt' -MinTop $reg.MinTop -MaxBottom $reg.MaxTop | Where-Object {
+            ($null -eq $reg.DescendantIds) -or $reg.DescendantIds.Contains([int]$_.NodeId)
+        })
         return ($stillBtn.Count -eq 0 -and $presentText.Count -eq 1)
     }).GetNewClosure()
 }
@@ -701,6 +869,7 @@ function Invoke-AndroidLifecycleRun {
         [string]$ExpectedAvdName = 'bh07_api36',
         [string]$ExpectedApkRelPath = 'build/app/outputs/flutter-apk/app-debug.apk',
         [string]$LocalRuntimeConfigRelPath = '.build/android-local-runtime/flutter-local.json',
+        [string]$ApkBuildManifestRelPath = '.build/android-local-runtime/android-apk-manifest.json',
         [string]$OwnerEmail,
         [string]$OwnerPassword,
         [int]$StepTimeoutMs,
@@ -759,12 +928,15 @@ function Invoke-AndroidLifecycleRun {
         offline_simulation               = 'adb reverse --remove tcp:54321 removes emulator loopback tunnel for tcp:54321 across all processes on emulator-5554; does not disable OS Wi-Fi/cellular interfaces'
         device_scope                     = 'Android emulator (bh07_api36) used in place of physical device; requires owner scope acceptance per bh07_readiness.md section 4.3'
         request_id_and_payload_continuity = 'NOT RUN in UI-only mode: unmodified debug APK + Kong do not emit client p_request_id or payload for failed offline HTTP call; DB gate verifies 0 -> 1 completion transition and 1:1 session audit/operation integrity only'
-        offline_ui_sampling              = "Polled XML UI across fixed ${obsWindowMs}ms observation window plus final pre-reconnect dump; transient success toast strictly between two XML polls stays NOT RUN"
+        offline_ui_sampling              = "Polled XML UI across fixed ${obsWindowMs}ms observation window, concurrently while offline DB gate runs, plus final pre-reconnect dump; transient success toast strictly between two XML polls stays NOT RUN"
         test_credential_argv_telemetry   = 'Synthetic local test credential temporarily crosses adb shell input text argv; excluded from harness logs and receipts'
         ui_prep_scope                    = 'Start, dynamic row-scoped attendance check-in, and charge finalization run via real Android app UI before offline completion test'
     }
 
     if ($DryRun) {
+        if ($ExpectedAvdName -cnotin @('bh07_api36')) {
+            Fail-RunnerGuard 'GUARD_INVALID_AVD' '-ExpectedAvdName must be an approved emulator AVD (bh07_api36)'
+        }
         $plan = [ordered]@{
             schema_version            = 1
             dry_run                   = $true
@@ -788,15 +960,15 @@ function Invoke-AndroidLifecycleRun {
             offline_observe_window_ms = $obsWindowMs
             keep_alive_drain_sec      = $KeepAliveDrainSeconds
             planned_steps             = @(
-                'target_guards_emulator_avd_apk_local_config_docker',
-                'snapshot_reverse_no_rebind',
+                'target_guards_emulator_avd_apk_manifest_local_config_docker_kong',
+                'acquire_reverse_port_lock_and_snapshot_no_rebind',
                 'seed_fixture_pre_journal',
                 'a_cold_start_pm_clear_owner_login',
                 'b_open_fixture_start_dynamic_checkin_finalize',
-                'c_offline_remove_reverse_observe_window_and_db_gate',
+                'c_offline_remove_reverse_observe_window_async_db_gate',
                 'd_restore_reverse_retry_same_session_and_db_gate',
                 'e_force_stop_reopen_still_authenticated',
-                'f_logout_guest_state_no_session_residual',
+                'f_logout_guest_state_no_session_residual_and_post_logout_gate',
                 'cleanup_restore_initial_reverse_delete_fixture_verify_private_dump_absent'
             )
             declared_limits           = $declaredLimits
@@ -827,9 +999,6 @@ function Invoke-AndroidLifecycleRun {
         }
     }
 
-    $expectedApkFullPath = Resolve-SafeRepoFile -RepoRoot $RepoRoot -RelPath $ExpectedApkRelPath -ErrorCode 'UI_TARGET_GUARD_FAILED'
-    $localRuntimeCfgFullPath = Resolve-SafeRepoFile -RepoRoot $RepoRoot -RelPath $LocalRuntimeConfigRelPath -ErrorCode 'UI_TARGET_GUARD_FAILED'
-
     $adbExe = if ($null -ne $InjectedAdbRunner) { 'mock-adb' } else { Resolve-AdbExecutable -ExplicitAdbPath $AdbPath }
     $sleepFn = if ($null -ne $InjectedSleepBlock) { $InjectedSleepBlock } else { { param([int]$ms) Start-Sleep -Milliseconds $ms } }
     $nowUtcFn = if ($null -ne $InjectedUtcNowBlock) { $InjectedUtcNowBlock } else { { [datetime]::UtcNow } }
@@ -853,12 +1022,15 @@ function Invoke-AndroidLifecycleRun {
     }
 
     $sessionSha12 = $null
+    $offlineObservation = $null
     $offlineGateReceipt = [ordered]@{ attempted = $false; gate_ok = $false; gate_error = $null; counts = $null }
     $completedGateReceipt = [ordered]@{ attempted = $false; gate_ok = $false; gate_error = $null; counts = $null }
+    $postLogoutGateReceipt = [ordered]@{ attempted = $false; gate_ok = $false; gate_error = $null; counts = $null }
 
     $deviceReady = $false
     $reverseSnapshotTaken = $false
     $initialReverse54321Present = $null
+    $revLockStream = $null
     $fixtureSeedAttempted = $false
     $cleanupReverseRestored = $false
     $cleanupDumpVerifiedAbsent = $false
@@ -870,6 +1042,24 @@ function Invoke-AndroidLifecycleRun {
     $caseError = $null
 
     try {
+        if ($ExpectedAvdName -cnotin @('bh07_api36')) {
+            Fail-RunnerGuard 'GUARD_INVALID_AVD' '-ExpectedAvdName must be an approved emulator AVD (bh07_api36)'
+        }
+        $expectedApkFullPath = Resolve-SafeRepoFile -RepoRoot $RepoRoot -RelPath $ExpectedApkRelPath -ErrorCode 'UI_TARGET_GUARD_FAILED'
+        $localRuntimeCfgFullPath = Resolve-SafeRepoFile -RepoRoot $RepoRoot -RelPath $LocalRuntimeConfigRelPath -ErrorCode 'UI_TARGET_GUARD_FAILED'
+        $apkBuildManifestFullPath = Resolve-SafeRepoFile -RepoRoot $RepoRoot -RelPath $ApkBuildManifestRelPath -ErrorCode 'UI_TARGET_GUARD_FAILED'
+
+        $revLockDir = Join-Path $RepoRoot '.build/bh07-android-lifecycle'
+        if (-not (Test-Path -LiteralPath $revLockDir -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $revLockDir | Out-Null
+        }
+        $revLockPath = Join-Path $revLockDir "$DeviceSerial-tcp54321.lock"
+        try {
+            $revLockStream = [System.IO.FileStream]::new($revLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        } catch [System.IO.IOException] {
+            Fail-RunnerGuard 'REVERSE_PORT_LOCKED' "Another lifecycle run holds reverse port lock for $DeviceSerial tcp:54321"
+        }
+
         Assert-AndroidDeviceReady `
             -AdbExe $adbExe `
             -DeviceSerial $DeviceSerial `
@@ -878,8 +1068,18 @@ function Invoke-AndroidLifecycleRun {
             -PackageName $PackageName `
             -ExpectedApkFilePath $expectedApkFullPath `
             -LocalRuntimeConfigPath $localRuntimeCfgFullPath `
+            -ApkBuildManifestPath $apkBuildManifestFullPath `
             -InjectedAdbRunner $InjectedAdbRunner
         $deviceReady = $true
+
+        $preRes = Invoke-AndroidFixtureCommand -Action 'preflight' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -TimeoutSec $GateTimeoutSeconds -InjectedFixtureRunner $InjectedFixtureRunner
+        if ($preRes.TimedOut -or $preRes.ExitCode -ne 0) {
+            Fail-RunnerGuard 'DOCKER_TARGET_GUARD_FAILED' 'Docker/Kong local stack preflight failed'
+        }
+        $preObj = Parse-StrictSingleJsonObject -CandidateText $preRes.StdOut
+        if ($null -eq $preObj -or ($preObj['status'] -cne 'PASS') -or ($preObj['action'] -cne 'preflight') -or ($preObj['label'] -cne $FixtureLabel) -or ($preObj['stack_verified'] -ne $true)) {
+            Fail-RunnerGuard 'DOCKER_TARGET_GUARD_FAILED' 'Docker/Kong preflight returned unexpected output'
+        }
 
         $initialReverse54321Present = Get-AndroidReverse54321Snapshot -AdbExe $adbExe -DeviceSerial $DeviceSerial -InjectedAdbRunner $InjectedAdbRunner
         $reverseSnapshotTaken = $true
@@ -996,7 +1196,7 @@ function Invoke-AndroidLifecycleRun {
         })
 
         # AN6: Determine player check-in order dynamically from visible UI rows instead of hardcoding Member -> Guest.
-        $checkInDeadline = [datetime]::UtcNow.AddMilliseconds($StepTimeoutMs)
+        $checkInDeadline = (& $nowUtcFn).AddMilliseconds($StepTimeoutMs)
         $pendingPlayers = [System.Collections.Generic.List[string]]::new()
         [void]$pendingPlayers.Add('Member A')
         [void]$pendingPlayers.Add('Guest A')
@@ -1023,7 +1223,8 @@ function Invoke-AndroidLifecycleRun {
                 -StepTimeoutMs $StepTimeoutMs `
                 -DeadlineUtc $checkInDeadline `
                 -InjectedAdbRunner $InjectedAdbRunner `
-                -SleepBlock $sleepFn
+                -SleepBlock $sleepFn `
+                -UtcNowBlock $nowUtcFn
         }
 
         $financeTileFound = Find-AndroidUiNodeWithScroll -AdbExe $adbExe -DeviceSerial $DeviceSerial -RegexContentDesc 'Tài chính & thu tiền' -Direction 'Up' -MaxSwipes 5 -TimeoutMs $StepTimeoutMs -TargetTag 'finance_entry_tile' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn
@@ -1103,15 +1304,25 @@ function Invoke-AndroidLifecycleRun {
         $obsDeadlineUtc = $obsStartUtc.AddMilliseconds($obsWindowMs)
         $hardDeadlineUtc = $obsStartUtc.AddMilliseconds([Math]::Max($obsWindowMs, $StepTimeoutMs))
         $pollMs = [Math]::Max(50, [Math]::Min(150, [int][Math]::Floor($obsWindowMs / 3.0)))
-        $minSamples = [Math]::Max(3, [int][Math]::Ceiling($obsWindowMs / [double]$pollMs))
         $sampleCount = 0
+        $preGateSamples = 0
+        $duringGateSamples = 0
         $errorSeen = $false
         $lastSampleTree = $null
+        $prevSampleUtc = $null
+        $maxGapMs = 0.0
 
         while ($true) {
             $sampleDeadline = if ($null -eq $InjectedUtcNowBlock) { $hardDeadlineUtc } else { [datetime]::UtcNow.AddMilliseconds($StepTimeoutMs) }
             $lastSampleTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc $sampleDeadline -WaitTag 'offline_observe' -InjectedAdbRunner $InjectedAdbRunner
+            $sampleNow = & $nowUtcFn
+            if ($null -ne $prevSampleUtc) {
+                $gapMs = ($sampleNow - $prevSampleUtc).TotalMilliseconds
+                if ($gapMs -gt $maxGapMs) { $maxGapMs = $gapMs }
+            }
+            $prevSampleUtc = $sampleNow
             $sampleCount++
+            $preGateSamples++
 
             if (& $testOfflineForbidden $lastSampleTree) {
                 Fail-LifecycleCheck 'OFFLINE_FAKE_SUCCESS' 'App reported completion success during offline observation window'
@@ -1120,17 +1331,11 @@ function Invoke-AndroidLifecycleRun {
                 $errorSeen = $true
             }
 
-            $nowUtc = & $nowUtcFn
-            $elapsedMs = ($nowUtc - $obsStartUtc).TotalMilliseconds
-            $clockStatic = ($elapsedMs -lt 1 -and $sampleCount -ge 2 -and ($null -ne $InjectedAdbRunner))
-            if ($nowUtc -ge $obsDeadlineUtc -and $sampleCount -ge 2) {
+            if (($sampleNow -ge $obsDeadlineUtc) -and ($preGateSamples -ge 2)) {
                 break
             }
-            if ($clockStatic -and $sampleCount -ge $minSamples) {
-                break
-            }
-            if ($sampleCount -ge 40) {
-                break
+            if (($null -ne $InjectedUtcNowBlock) -and ($sampleCount -ge 200)) {
+                Fail-RunnerGuard 'OFFLINE_CLOCK_STALLED' 'Injected clock failed to advance during offline observation window'
             }
             & $sleepFn $pollMs
         }
@@ -1140,22 +1345,64 @@ function Invoke-AndroidLifecycleRun {
         }
 
         $offlineGateReceipt.attempted = $true
-        $offProc = Invoke-AndroidFixtureCommand -Action 'offline' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -InjectedFixtureRunner $InjectedFixtureRunner
-        $offEval = Test-AndroidGateOutcome -ExpectedAction 'offline' -ExpectedFixtureLabel $FixtureLabel -ExpectedSessionSha12 $sessionSha12 -ExpectedRunId $fixtureRunId -ProcResult $offProc
-        $offlineGateReceipt.gate_ok = $offEval.gate_ok
-        $offlineGateReceipt.gate_error = $offEval.gate_error
-        $offlineGateReceipt.counts = $offEval.summary
-        if (-not $offEval.gate_ok) {
-            if ($offEval.category -ceq 'ERROR') {
-                Fail-RunnerGuard $offEval.gate_error 'Offline DB gate collection failed'
+        $offProc = $null
+        if ($null -eq $InjectedFixtureRunner) {
+            $gateHandle = Invoke-AndroidFixtureCommand -Action 'offline' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -StartOnly
+            $collectedGate = $false
+            try {
+                while (-not $gateHandle.Proc.HasExited) {
+                    $gateElapsedMs = ([datetime]::UtcNow - [datetime]$gateHandle.StartedUtc).TotalMilliseconds
+                    if ($gateElapsedMs -ge ($GateTimeoutSeconds * 1000)) {
+                        break
+                    }
+                    $lastSampleTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc ([datetime]::UtcNow.AddMilliseconds($StepTimeoutMs)) -WaitTag 'offline_observe_gate' -InjectedAdbRunner $InjectedAdbRunner
+                    $sampleNow = & $nowUtcFn
+                    if ($null -ne $prevSampleUtc) {
+                        $gapMs = ($sampleNow - $prevSampleUtc).TotalMilliseconds
+                        if ($gapMs -gt $maxGapMs) { $maxGapMs = $gapMs }
+                    }
+                    $prevSampleUtc = $sampleNow
+                    $sampleCount++
+                    $duringGateSamples++
+
+                    if (& $testOfflineForbidden $lastSampleTree) {
+                        Fail-LifecycleCheck 'OFFLINE_FAKE_SUCCESS' 'App reported completion success while offline DB gate was running'
+                    }
+                    if (-not $gateHandle.Proc.HasExited) {
+                        & $sleepFn ([Math]::Min($pollMs, 80))
+                    }
+                }
+                $offProc = Invoke-AndroidFixtureCommand -AsyncHandle $gateHandle -TimeoutSec $GateTimeoutSeconds
+                $collectedGate = $true
+            } finally {
+                if ((-not $collectedGate) -and ($null -ne $gateHandle) -and ($null -ne $gateHandle.Proc)) {
+                    try { if (-not $gateHandle.Proc.HasExited) { $gateHandle.Proc.Kill($true); $gateHandle.Proc.WaitForExit(2000) | Out-Null } } catch {}
+                    try { $gateHandle.Proc.Dispose() } catch {}
+                }
             }
-            Fail-LifecycleCheck $offEval.gate_error 'Offline DB gate failed'
+        } else {
+            $offProc = Invoke-AndroidFixtureCommand -Action 'offline' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -InjectedFixtureRunner $InjectedFixtureRunner
         }
+        Complete-AndroidGateEvaluation -ExpectedAction 'offline' -ExpectedFixtureLabel $FixtureLabel -ExpectedSessionSha12 $sessionSha12 -ExpectedRunId $fixtureRunId -ProcResult $offProc -GateReceipt $offlineGateReceipt -LabelPrefix 'Offline DB gate'
 
         # Re-check UI immediately before reconnecting adb reverse
         $preReconnectTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -InjectedAdbRunner $InjectedAdbRunner
+        $sampleNow = & $nowUtcFn
+        if ($null -ne $prevSampleUtc) {
+            $gapMs = ($sampleNow - $prevSampleUtc).TotalMilliseconds
+            if ($gapMs -gt $maxGapMs) { $maxGapMs = $gapMs }
+        }
+        $sampleCount++
         if (& $testOfflineForbidden $preReconnectTree) {
             Fail-LifecycleCheck 'OFFLINE_FAKE_SUCCESS' 'App transitioned to completion success before reconnect'
+        }
+        $offlineObservation = [ordered]@{
+            window_target_ms     = $obsWindowMs
+            observed_duration_ms = [Math]::Round([Math]::Max(0.0, ($sampleNow - $obsStartUtc).TotalMilliseconds), 1)
+            pre_gate_samples     = $preGateSamples
+            during_gate_samples  = $duringGateSamples
+            sample_count         = $sampleCount
+            max_gap_ms           = [Math]::Round([Math]::Max(0.0, $maxGapMs), 1)
         }
         $steps.step_c.status = 'PASS'
         $steps.step_c.code = 'OK'
@@ -1194,16 +1441,7 @@ function Invoke-AndroidLifecycleRun {
 
         $completedGateReceipt.attempted = $true
         $compProc = Invoke-AndroidFixtureCommand -Action 'completed' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -InjectedFixtureRunner $InjectedFixtureRunner
-        $compEval = Test-AndroidGateOutcome -ExpectedAction 'completed' -ExpectedFixtureLabel $FixtureLabel -ExpectedSessionSha12 $sessionSha12 -ExpectedRunId $fixtureRunId -ProcResult $compProc
-        $completedGateReceipt.gate_ok = $compEval.gate_ok
-        $completedGateReceipt.gate_error = $compEval.gate_error
-        $completedGateReceipt.counts = $compEval.summary
-        if (-not $compEval.gate_ok) {
-            if ($compEval.category -ceq 'ERROR') {
-                Fail-RunnerGuard $compEval.gate_error 'Completed DB gate collection failed'
-            }
-            Fail-LifecycleCheck $compEval.gate_error 'Completed DB gate failed'
-        }
+        Complete-AndroidGateEvaluation -ExpectedAction 'completed' -ExpectedFixtureLabel $FixtureLabel -ExpectedSessionSha12 $sessionSha12 -ExpectedRunId $fixtureRunId -ProcResult $compProc -GateReceipt $completedGateReceipt -LabelPrefix 'Completed DB gate'
         $steps.step_d.status = 'PASS'
         $steps.step_d.code = 'OK'
 
@@ -1288,6 +1526,12 @@ function Invoke-AndroidLifecycleRun {
             (Test-AndroidUiHasNode -UiTree $homeAfterLogoutWait.Tree -RegexContentDesc ([regex]::Escape($sessionTitle)))) {
             Fail-LifecycleCheck 'LOGOUT_RESIDUAL_DATA' 'Managed session data remained visible on home screen after logout'
         }
+
+        # AN1: Re-run completed DB gate after step e/f reopen and logout before cleanup deletes the fixture.
+        $postLogoutGateReceipt.attempted = $true
+        $postProc = Invoke-AndroidFixtureCommand -Action 'completed' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -InjectedFixtureRunner $InjectedFixtureRunner
+        Complete-AndroidGateEvaluation -ExpectedAction 'completed' -ExpectedFixtureLabel $FixtureLabel -ExpectedSessionSha12 $sessionSha12 -ExpectedRunId $fixtureRunId -ProcResult $postProc -GateReceipt $postLogoutGateReceipt -LabelPrefix 'Post-logout DB gate'
+
         $steps.step_f.status = 'PASS'
         $steps.step_f.code = 'OK'
     } catch {
@@ -1327,8 +1571,9 @@ function Invoke-AndroidLifecycleRun {
                 $cleanupDumpVerifiedAbsent = $false
             }
         }
-        $ownershipPath = Join-Path $RepoRoot ".build/bh07-android-lifecycle/$FixtureLabel-ownership.json"
-        if ($fixtureSeedAttempted -or (Test-Path -LiteralPath $ownershipPath -PathType Leaf)) {
+        $ownershipPrivatePath = Join-Path $RepoRoot ".build/bh07-android-lifecycle/private/$FixtureLabel-ownership.json"
+        $ownershipLegacyPath = Join-Path $RepoRoot ".build/bh07-android-lifecycle/$FixtureLabel-ownership.json"
+        if ($fixtureSeedAttempted -or (Test-Path -LiteralPath $ownershipPrivatePath -PathType Leaf) -or (Test-Path -LiteralPath $ownershipLegacyPath -PathType Leaf)) {
             $cleanupFixtureRan = $true
             try {
                 $clnArgs = @('--run-id', $fixtureRunId)
@@ -1353,6 +1598,10 @@ function Invoke-AndroidLifecycleRun {
                 [void]$cleanupErrors.Add('FIXTURE_CLEANUP_EXCEPTION')
             }
         }
+        if ($null -ne $revLockStream) {
+            try { $revLockStream.Dispose() } catch {}
+            $revLockStream = $null
+        }
     }
 
     $finishedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
@@ -1370,7 +1619,8 @@ function Invoke-AndroidLifecycleRun {
         ($steps.step_e.status -ceq 'PASS') -and
         ($steps.step_f.status -ceq 'PASS') -and
         ($offlineGateReceipt.gate_ok -eq $true) -and
-        ($completedGateReceipt.gate_ok -eq $true)
+        ($completedGateReceipt.gate_ok -eq $true) -and
+        ($postLogoutGateReceipt.gate_ok -eq $true)
 
     $verdict = if (-not $cleanupOk) {
         'ERROR'
@@ -1419,9 +1669,11 @@ function Invoke-AndroidLifecycleRun {
         ui_lib_sha256             = $uiLibSha256
         fixture_script_sha256     = $fixtureSha256
         steps                     = $steps
+        offline_observation       = $offlineObservation
         gates                     = [ordered]@{
-            offline   = $offlineGateReceipt
-            completed = $completedGateReceipt
+            offline               = $offlineGateReceipt
+            completed             = $completedGateReceipt
+            post_logout_completed = $postLogoutGateReceipt
         }
         cleanup                   = [ordered]@{
             cleanup_ok                 = $cleanupOk
@@ -1501,6 +1753,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             -ExpectedAvdName $ExpectedAvdName `
             -ExpectedApkRelPath $ExpectedApkRelPath `
             -LocalRuntimeConfigRelPath $LocalRuntimeConfigRelPath `
+            -ApkBuildManifestRelPath $ApkBuildManifestRelPath `
             -OwnerEmail $OwnerEmail `
             -OwnerPassword $OwnerPassword `
             -StepTimeoutMs $stepTimeoutInt `

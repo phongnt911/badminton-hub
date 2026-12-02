@@ -147,7 +147,7 @@ Import-ScriptFunctionsFromAst -ScriptPath $runScriptPath -FunctionNames @(
     'Fail-RunnerGuard', 'Fail-LifecycleCheck', 'Get-RunnerExceptionInfo',
     'Test-AndroidFixtureLabel', 'Test-AndroidRunLabel', 'Get-StringSha256Hex12', 'Get-FileSha256HexLower',
     'Write-Utf8NoBomSafe', 'Resolve-SafeRepoFile', 'Resolve-SafeOutDir',
-    'Test-AndroidExactInt', 'Parse-StrictSingleJsonObject', 'Invoke-AndroidFixtureCommand', 'Test-AndroidGateOutcome',
+    'Test-AndroidExactInt', 'Parse-StrictSingleJsonObject', 'Invoke-AndroidFixtureCommand', 'Test-AndroidGateOutcome', 'Complete-AndroidGateEvaluation',
     'Get-AndroidReverse54321Snapshot', 'Test-AndroidReverse54321Active', 'Set-AndroidReverse54321', 'Remove-AndroidReverse54321',
     'Assert-TextRedacted', 'New-StepStatusRecord', 'Get-ScopedPlayerRowRegion', 'Complete-PlayerCheckIn',
     'Invoke-AndroidLifecycleRun'
@@ -178,51 +178,95 @@ function New-MockAndroidWorkspace {
     if (-not $skipRuntimeCfg) {
         $runtimeUrl = if ($DbConfig.ContainsKey('runtime_supabase_url')) { [string]$DbConfig['runtime_supabase_url'] } else { 'http://127.0.0.1:54321' }
         $runtimeEnv = if ($DbConfig.ContainsKey('runtime_app_env')) { [string]$DbConfig['runtime_app_env'] } else { 'test' }
+        $runtimeAnon = if ($DbConfig.ContainsKey('runtime_anon_key')) { [string]$DbConfig['runtime_anon_key'] } else { 'mock-anon-local-jwt' }
         $runtimeObj = [ordered]@{
             APP_ENV           = $runtimeEnv
             SUPABASE_URL      = $runtimeUrl
-            SUPABASE_ANON_KEY = 'mock-anon-local-jwt'
+            SUPABASE_ANON_KEY = $runtimeAnon
         }
         [System.IO.File]::WriteAllText((Join-Path $runtimeDir 'flutter-local.json'), ($runtimeObj | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
     }
 
+    $skipApkManifest = [bool]($DbConfig.ContainsKey('skip_apk_manifest') -and $DbConfig['skip_apk_manifest'])
+    if (-not $skipApkManifest) {
+        $mAnon = if ($DbConfig.ContainsKey('manifest_anon_key')) { [string]$DbConfig['manifest_anon_key'] } else { 'mock-anon-local-jwt' }
+        $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $mAnonSha12 = ([System.BitConverter]::ToString($shaAlg.ComputeHash([System.Text.UTF8Encoding]::new($false).GetBytes($mAnon)))).Replace('-', '').ToLowerInvariant().Substring(0, 12)
+        } finally {
+            $shaAlg.Dispose()
+        }
+        $manifestObj = [ordered]@{
+            package_name    = if ($DbConfig.ContainsKey('manifest_package_name')) { [string]$DbConfig['manifest_package_name'] } else { 'com.badmintonhub.badminton_hub' }
+            build_mode      = if ($DbConfig.ContainsKey('manifest_build_mode')) { [string]$DbConfig['manifest_build_mode'] } else { 'debug' }
+            app_env         = if ($DbConfig.ContainsKey('manifest_app_env')) { [string]$DbConfig['manifest_app_env'] } else { 'test' }
+            supabase_url    = if ($DbConfig.ContainsKey('manifest_supabase_url')) { [string]$DbConfig['manifest_supabase_url'] } else { 'http://127.0.0.1:54321' }
+            anon_key_sha12  = if ($DbConfig.ContainsKey('manifest_anon_key_sha12')) { [string]$DbConfig['manifest_anon_key_sha12'] } else { $mAnonSha12 }
+            apk_sha256      = if ($DbConfig.ContainsKey('manifest_apk_sha256')) { [string]$DbConfig['manifest_apk_sha256'] } else { $apkSha256 }
+        }
+        [System.IO.File]::WriteAllText((Join-Path $runtimeDir 'android-apk-manifest.json'), ($manifestObj | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+    }
+
     $statePath = Join-Path $wsRoot 'mock-docker-state.json'
+    $gateActiveFlagPath = Join-Path $wsRoot 'mock-offline-gate-active.flag'
+    $appCompletedFlagPath = Join-Path $wsRoot 'mock-app-completed.flag'
+    $defaultNetId = 'net1111222233334444555566667777888899990000aaaabbbbccccddddeeee'
+    $defaultDbCid = '1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff'
     $stateObj = [ordered]@{
-        collision_count              = if ($DbConfig.ContainsKey('collision_count')) { [int]$DbConfig['collision_count'] } else { 0 }
-        title_collision_count        = if ($DbConfig.ContainsKey('title_collision_count')) { [int]$DbConfig['title_collision_count'] } else { 0 }
-        force_unowned                = if ($DbConfig.ContainsKey('force_unowned')) { [bool]$DbConfig['force_unowned'] } else { $false }
-        offline_complete_operations  = if ($DbConfig.ContainsKey('offline_complete_operations')) { [int]$DbConfig['offline_complete_operations'] } else { 0 }
-        offline_completed_audits     = if ($DbConfig.ContainsKey('offline_completed_audits')) { [int]$DbConfig['offline_completed_audits'] } else { 0 }
-        offline_matched_pairs        = if ($DbConfig.ContainsKey('offline_matched_pairs')) { [int]$DbConfig['offline_matched_pairs'] } else { 0 }
-        completed_operations_count   = if ($DbConfig.ContainsKey('completed_operations_count')) { [int]$DbConfig['completed_operations_count'] } else { 1 }
-        completed_audits_count       = if ($DbConfig.ContainsKey('completed_audits_count')) { [int]$DbConfig['completed_audits_count'] } else { 1 }
-        completed_matched_pairs      = if ($DbConfig.ContainsKey('completed_matched_pairs')) { [int]$DbConfig['completed_matched_pairs'] } else { 1 }
-        cleanup_fail_sql             = if ($DbConfig.ContainsKey('cleanup_fail_sql')) { [bool]$DbConfig['cleanup_fail_sql'] } else { $false }
-        cleanup_leftover_sessions    = if ($DbConfig.ContainsKey('cleanup_leftover_sessions')) { [int]$DbConfig['cleanup_leftover_sessions'] } else { 0 }
-        fail_after_insert_seed_sql   = if ($DbConfig.ContainsKey('fail_after_insert_seed_sql')) { [bool]$DbConfig['fail_after_insert_seed_sql'] } else { $false }
-        fail_sql_once_at_offline     = if ($DbConfig.ContainsKey('fail_sql_once_at_offline')) { [bool]$DbConfig['fail_sql_once_at_offline'] } else { $false }
-        sibling_collision            = if ($DbConfig.ContainsKey('sibling_collision')) { [bool]$DbConfig['sibling_collision'] } else { $false }
-        skip_delete_attendance_op    = if ($DbConfig.ContainsKey('skip_delete_attendance_op')) { [bool]$DbConfig['skip_delete_attendance_op'] } else { $false }
-        extra_unmatched_audit        = if ($DbConfig.ContainsKey('extra_unmatched_audit')) { [bool]$DbConfig['extra_unmatched_audit'] } else { $false }
-        extra_complete_operation     = if ($DbConfig.ContainsKey('extra_complete_operation')) { [bool]$DbConfig['extra_complete_operation'] } else { $false }
-        docker_context_name          = if ($DbConfig.ContainsKey('docker_context_name')) { [string]$DbConfig['docker_context_name'] } else { 'default' }
-        docker_context_host          = if ($DbConfig.ContainsKey('docker_context_host')) { [string]$DbConfig['docker_context_host'] } else { 'npipe:////./pipe/docker_engine' }
-        docker_container_running     = if ($DbConfig.ContainsKey('docker_container_running')) { [bool]$DbConfig['docker_container_running'] } else { $true }
-        docker_container_image       = if ($DbConfig.ContainsKey('docker_container_image')) { [string]$DbConfig['docker_container_image'] } else { 'postgres:17' }
-        docker_container_network     = if ($DbConfig.ContainsKey('docker_container_network')) { [string]$DbConfig['docker_container_network'] } else { 'bh07-android-network' }
-        docker_has_postgres_password = if ($DbConfig.ContainsKey('docker_has_postgres_password')) { [bool]$DbConfig['docker_has_postgres_password'] } else { $true }
-        seeded                       = $false
-        deleted                      = $false
-        session_id                   = $null
-        marker                       = $null
-        title                        = $null
-        lifecycle                    = 'published'
-        version                      = 1
-        sql_calls                    = @()
-        docker_commands              = @()
-        tables_initialized           = $false
-        audit_events                 = @()
-        operation_requests           = @()
+        collision_count                             = if ($DbConfig.ContainsKey('collision_count')) { [int]$DbConfig['collision_count'] } else { 0 }
+        title_collision_count                       = if ($DbConfig.ContainsKey('title_collision_count')) { [int]$DbConfig['title_collision_count'] } else { 0 }
+        force_unowned                               = if ($DbConfig.ContainsKey('force_unowned')) { [bool]$DbConfig['force_unowned'] } else { $false }
+        offline_complete_operations                 = if ($DbConfig.ContainsKey('offline_complete_operations')) { [int]$DbConfig['offline_complete_operations'] } else { 0 }
+        offline_completed_audits                    = if ($DbConfig.ContainsKey('offline_completed_audits')) { [int]$DbConfig['offline_completed_audits'] } else { 0 }
+        offline_matched_pairs                       = if ($DbConfig.ContainsKey('offline_matched_pairs')) { [int]$DbConfig['offline_matched_pairs'] } else { 0 }
+        completed_operations_count                  = if ($DbConfig.ContainsKey('completed_operations_count')) { [int]$DbConfig['completed_operations_count'] } else { 1 }
+        completed_audits_count                      = if ($DbConfig.ContainsKey('completed_audits_count')) { [int]$DbConfig['completed_audits_count'] } else { 1 }
+        completed_matched_pairs                     = if ($DbConfig.ContainsKey('completed_matched_pairs')) { [int]$DbConfig['completed_matched_pairs'] } else { 1 }
+        cleanup_fail_sql                            = if ($DbConfig.ContainsKey('cleanup_fail_sql')) { [bool]$DbConfig['cleanup_fail_sql'] } else { $false }
+        cleanup_leftover_sessions                   = if ($DbConfig.ContainsKey('cleanup_leftover_sessions')) { [int]$DbConfig['cleanup_leftover_sessions'] } else { 0 }
+        fail_after_insert_seed_sql                  = if ($DbConfig.ContainsKey('fail_after_insert_seed_sql')) { [bool]$DbConfig['fail_after_insert_seed_sql'] } else { $false }
+        sleep_after_insert_commit_ms                = if ($DbConfig.ContainsKey('sleep_after_insert_commit_ms')) { [int]$DbConfig['sleep_after_insert_commit_ms'] } else { 0 }
+        fail_sql_once_at_offline                    = if ($DbConfig.ContainsKey('fail_sql_once_at_offline')) { [bool]$DbConfig['fail_sql_once_at_offline'] } else { $false }
+        offline_gate_sleep_ms                       = if ($DbConfig.ContainsKey('offline_gate_sleep_ms')) { [int]$DbConfig['offline_gate_sleep_ms'] } else { 0 }
+        gate_active_flag_path                       = $gateActiveFlagPath
+        app_completed_flag_path                     = $appCompletedFlagPath
+        sibling_collision                           = if ($DbConfig.ContainsKey('sibling_collision')) { [bool]$DbConfig['sibling_collision'] } else { $false }
+        skip_delete_attendance_op                   = if ($DbConfig.ContainsKey('skip_delete_attendance_op')) { [bool]$DbConfig['skip_delete_attendance_op'] } else { $false }
+        extra_unmatched_audit                       = if ($DbConfig.ContainsKey('extra_unmatched_audit')) { [bool]$DbConfig['extra_unmatched_audit'] } else { $false }
+        extra_complete_operation                    = if ($DbConfig.ContainsKey('extra_complete_operation')) { [bool]$DbConfig['extra_complete_operation'] } else { $false }
+        extra_complete_on_post_logout               = if ($DbConfig.ContainsKey('extra_complete_on_post_logout')) { [bool]$DbConfig['extra_complete_on_post_logout'] } else { $false }
+        duplicate_start_audit_with_orphan_finalize  = if ($DbConfig.ContainsKey('duplicate_start_audit_with_orphan_finalize')) { [bool]$DbConfig['duplicate_start_audit_with_orphan_finalize'] } else { $false }
+        flip_marker_before_for_update               = if ($DbConfig.ContainsKey('flip_marker_before_for_update')) { [bool]$DbConfig['flip_marker_before_for_update'] } else { $false }
+        vanish_session_before_for_update            = if ($DbConfig.ContainsKey('vanish_session_before_for_update')) { [bool]$DbConfig['vanish_session_before_for_update'] } else { $false }
+        gate_override_json                          = if ($DbConfig.ContainsKey('gate_override_json')) { $DbConfig['gate_override_json'] } else { $null }
+        cleanup_targets_override_json               = if ($DbConfig.ContainsKey('cleanup_targets_override_json')) { $DbConfig['cleanup_targets_override_json'] } else { $null }
+        cleanup_remaining_override_json             = if ($DbConfig.ContainsKey('cleanup_remaining_override_json')) { $DbConfig['cleanup_remaining_override_json'] } else { $null }
+        docker_context_name                         = if ($DbConfig.ContainsKey('docker_context_name')) { [string]$DbConfig['docker_context_name'] } else { 'default' }
+        docker_context_host                         = if ($DbConfig.ContainsKey('docker_context_host')) { [string]$DbConfig['docker_context_host'] } else { 'npipe:////./pipe/docker_engine' }
+        docker_container_id                         = if ($DbConfig.ContainsKey('docker_container_id')) { [string]$DbConfig['docker_container_id'] } else { $defaultDbCid }
+        docker_container_running                    = if ($DbConfig.ContainsKey('docker_container_running')) { [bool]$DbConfig['docker_container_running'] } else { $true }
+        docker_container_image                      = if ($DbConfig.ContainsKey('docker_container_image')) { [string]$DbConfig['docker_container_image'] } else { 'postgres:17' }
+        docker_container_network                    = if ($DbConfig.ContainsKey('docker_container_network')) { [string]$DbConfig['docker_container_network'] } else { 'bh07-android-network' }
+        docker_network_id                           = if ($DbConfig.ContainsKey('docker_network_id')) { [string]$DbConfig['docker_network_id'] } else { $defaultNetId }
+        docker_has_postgres_password                = if ($DbConfig.ContainsKey('docker_has_postgres_password')) { [bool]$DbConfig['docker_has_postgres_password'] } else { $true }
+        kong_running                                = if ($DbConfig.ContainsKey('kong_running')) { [bool]$DbConfig['kong_running'] } else { $true }
+        kong_port                                   = if ($DbConfig.ContainsKey('kong_port')) { [string]$DbConfig['kong_port'] } else { '54321' }
+        kong_network_id                             = if ($DbConfig.ContainsKey('kong_network_id')) { [string]$DbConfig['kong_network_id'] } else { $defaultNetId }
+        rest_db_host                                = if ($DbConfig.ContainsKey('rest_db_host')) { [string]$DbConfig['rest_db_host'] } else { 'bh07-android-db:5432/postgres' }
+        auth_db_host                                = if ($DbConfig.ContainsKey('auth_db_host')) { [string]$DbConfig['auth_db_host'] } else { 'bh07-android-db:5432/postgres' }
+        seeded                                      = $false
+        deleted                                     = $false
+        session_id                                  = $null
+        marker                                      = $null
+        title                                       = $null
+        lifecycle                                   = 'published'
+        version                                     = 1
+        completed_gate_calls                        = 0
+        sql_calls                                   = @()
+        docker_commands                             = @()
+        tables_initialized                          = $false
+        audit_events                                = @()
+        operation_requests                          = @()
     }
     [System.IO.File]::WriteAllText($statePath, ($stateObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
@@ -232,10 +276,12 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 OWNER_A_ID = '11111111-1111-4111-8111-111111111111'
 OTHER_ACTOR_ID = '22222222-2222-4222-8222-222222222222'
+START_REQ_ID = '99999999-9999-4999-8999-999999999990'
 SHARED_REQ_ID = '99999999-9999-4999-8999-999999999991'
 FIN_REQ_ID = '99999999-9999-4999-8999-999999999992'
 COMP_REQ_ID = '99999999-9999-4999-8999-999999999993'
@@ -251,8 +297,15 @@ ACTION_TO_OP = {
 
 state_path = Path(os.environ['BH07_MOCK_DOCKER_STATE'])
 state = json.loads(state_path.read_text(encoding='utf-8'))
-args = sys.argv[1:]
-state['docker_commands'].append(' '.join(args[:4]))
+raw_args = sys.argv[1:]
+state['docker_commands'].append(' '.join(raw_args[:6]))
+
+args = list(raw_args)
+if len(args) >= 2 and args[0] == '--context':
+    ctx_arg = args[1]
+    if ctx_arg != state['docker_context_name']:
+        sys.exit(1)
+    args = args[2:]
 
 def save():
     state_path.write_text(json.dumps(state, indent=2), encoding='utf-8')
@@ -267,30 +320,91 @@ if len(args) >= 2 and args[0] == 'context' and args[1] == 'inspect':
     print(json.dumps([{'Name': args[2] if len(args) > 2 else 'default', 'Endpoints': {'docker': {'Host': state['docker_context_host']}}}]))
     sys.exit(0)
 
+if len(args) >= 3 and args[0] == 'network' and args[1] == 'inspect':
+    net_name = args[-1]
+    save()
+    if net_name != state.get('docker_container_network', 'bh07-android-network'):
+        sys.exit(1)
+    net_id = state.get('docker_network_id', 'net1111')
+    kong_net_id = state.get('kong_network_id', net_id)
+    containers_map = {
+        state.get('docker_container_id', 'db-id'): {'Name': 'bh07-android-db'},
+        'rest-id-2222': {'Name': 'bh07-android-rest'},
+        'auth-id-3333': {'Name': 'bh07-android-auth'},
+    }
+    if kong_net_id == net_id:
+        containers_map['kong-id-4444'] = {'Name': 'bh07-android-kong'}
+    print(json.dumps([{'Name': net_name, 'Id': net_id, 'Internal': True, 'Containers': containers_map}]))
+    sys.exit(0)
+
 if len(args) >= 2 and args[0] == 'inspect':
     target = args[-1]
     save()
-    if target != 'bh07-android-db':
+    net_name = state.get('docker_container_network', 'bh07-android-network')
+    net_id = state.get('docker_network_id', 'net1111')
+    if target == 'bh07-android-db':
+        envs = ['POSTGRES_PASSWORD=mock-local-pass'] if state['docker_has_postgres_password'] else []
+        nets = {net_name: {'NetworkID': net_id}} if net_name else {}
+        print(json.dumps([{
+            'Id': state.get('docker_container_id'),
+            'Name': '/' + target,
+            'State': {'Running': state['docker_container_running']},
+            'Config': {'Image': state['docker_container_image'], 'Env': envs},
+            'NetworkSettings': {'Networks': nets},
+        }]))
+        sys.exit(0)
+    if target == 'bh07-android-rest':
+        nets = {net_name: {'NetworkID': net_id}}
+        print(json.dumps([{
+            'Id': 'rest-id-2222',
+            'Name': '/' + target,
+            'State': {'Running': True},
+            'Config': {'Image': 'ghcr.io/supabase/postgrest:v16.4', 'Env': [f"PGRST_DB_URI=postgres://authenticator:pass@{state.get('rest_db_host', 'bh07-android-db:5432/postgres')}"]},
+            'NetworkSettings': {'Networks': nets},
+        }]))
+        sys.exit(0)
+    if target == 'bh07-android-auth':
+        nets = {net_name: {'NetworkID': net_id}}
+        print(json.dumps([{
+            'Id': 'auth-id-3333',
+            'Name': '/' + target,
+            'State': {'Running': True},
+            'Config': {'Image': 'ghcr.io/supabase/gotrue:v2.197.0', 'Env': [f"GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:pass@{state.get('auth_db_host', 'bh07-android-db:5432/postgres')}?search_path=auth"]},
+            'NetworkSettings': {'Networks': nets},
+        }]))
+        sys.exit(0)
+    if target == 'bh07-android-kong':
+        kong_net_id = state.get('kong_network_id', net_id)
+        nets = {net_name: {'NetworkID': kong_net_id}, 'bridge': {'NetworkID': 'bridge-net'}}
+        ports = {'8000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': str(state.get('kong_port', '54321'))}]}
+        print(json.dumps([{
+            'Id': 'kong-id-4444',
+            'Name': '/' + target,
+            'State': {'Running': state.get('kong_running', True)},
+            'Config': {'Image': 'ghcr.io/supabase/kong:2.8.1', 'Env': ['KONG_PROXY_LISTEN=0.0.0.0:8000']},
+            'NetworkSettings': {'Networks': nets, 'Ports': ports},
+        }]))
+        sys.exit(0)
+    sys.exit(1)
+
+if args and args[0] == 'exec':
+    exec_target = None
+    for tok in args[1:]:
+        if not tok.startswith('-'):
+            exec_target = tok
+            break
+    if exec_target not in ('bh07-android-db', state.get('docker_container_id')):
+        save()
         sys.exit(1)
-    envs = ['POSTGRES_PASSWORD=mock-local-pass'] if state['docker_has_postgres_password'] else []
-    nets = {state['docker_container_network']: {}} if state['docker_container_network'] else {}
-    print(json.dumps([{
-        'Name': '/' + target,
-        'State': {'Running': state['docker_container_running']},
-        'Config': {'Image': state['docker_container_image'], 'Env': envs},
-        'NetworkSettings': {'Networks': nets},
-    }]))
-    sys.exit(0)
 
 sql = sys.stdin.read()
-state['sql_calls'].append(sql[:100].replace('\n', ' '))
+state['sql_calls'].append(sql[:120].replace('\n', ' '))
 
 def expected_complete_hash(sid: str, ver: int = 2) -> str:
     return hashlib.md5(json.dumps([sid, ver], separators=(', ', ': ')).encode('utf-8')).hexdigest()
 
 def ensure_stage_tables(sid: str, stage: str):
     if state.get('tables_initialized'):
-        # Reconcile stage transition if switching offline -> completed
         if stage == 'completed' and state.get('last_stage') != 'completed':
             pass
         else:
@@ -303,7 +417,17 @@ def ensure_stage_tables(sid: str, stage: str):
             {'actor_user_id': OWNER_A_ID, 'operation': 'create_club', 'request_id': SHARED_REQ_ID, 'payload_hash': 'sib-2', 'result': {}},
             {'actor_user_id': OTHER_ACTOR_ID, 'operation': 'complete_session', 'request_id': SHARED_REQ_ID, 'payload_hash': 'sib-3', 'result': {}},
         ])
-    if not any(a['session_id'] == sid and a['request_id'] == SHARED_REQ_ID for a in auds):
+    if state.get('duplicate_start_audit_with_orphan_finalize'):
+        if not any(a['session_id'] == sid and a['request_id'] == START_REQ_ID for a in auds):
+            auds.extend([
+                {'session_id': sid, 'actor_user_id': OWNER_A_ID, 'action': 'START_SESSION', 'request_id': START_REQ_ID},
+                {'session_id': sid, 'actor_user_id': OWNER_A_ID, 'action': 'START_SESSION', 'request_id': START_REQ_ID},
+            ])
+            ops.extend([
+                {'actor_user_id': OWNER_A_ID, 'operation': 'start_session', 'request_id': START_REQ_ID, 'payload_hash': 'start-1', 'result': {'session_id': sid}},
+                {'actor_user_id': OWNER_A_ID, 'operation': 'finalize_session_charges', 'request_id': FIN_REQ_ID, 'payload_hash': 'fin-orphan', 'result': {'session_id': sid}},
+            ])
+    elif not any(a['session_id'] == sid and a['request_id'] == SHARED_REQ_ID for a in auds):
         auds.extend([
             {'session_id': sid, 'actor_user_id': OWNER_A_ID, 'action': 'RECORD_ATTENDANCE', 'request_id': SHARED_REQ_ID},
             {'session_id': sid, 'actor_user_id': OWNER_A_ID, 'action': 'BILLING_FINALIZED', 'request_id': FIN_REQ_ID},
@@ -373,6 +497,9 @@ elif 'INSERT INTO sessions' in sql:
     ensure_stage_tables(state['session_id'] or '', 'offline')
     save()
 elif "'owned', description=" in sql:
+    if state.get('sleep_after_insert_commit_ms', 0) > 0:
+        save()
+        time.sleep(state['sleep_after_insert_commit_ms'] / 1000.0)
     if state.get('fail_after_insert_seed_sql'):
         save()
         sys.exit(1)
@@ -389,12 +516,34 @@ elif "coalesce(bool_and(description=" in sql:
         print(json.dumps({'count': 0, 'owned': False}))
 elif "'players_present'" in sql:
     stage = os.environ.get('BH07_MOCK_DB_STAGE', 'offline')
+    if stage == 'auto':
+        done_flag = state.get('app_completed_flag_path')
+        stage = 'completed' if (done_flag and Path(done_flag).exists()) else 'offline'
+    if "'completed_audits'" in sql and 'WHERE' in sql:
+        pass
+    if state.get('gate_override_json') is not None:
+        save()
+        print(state['gate_override_json'])
+        sys.exit(0)
     if stage == 'offline' and state.get('fail_sql_once_at_offline'):
         state['fail_sql_once_at_offline'] = False
         save()
         sys.exit(1)
+    if stage == 'offline' and state.get('offline_gate_sleep_ms', 0) > 0:
+        flag_p = Path(state['gate_active_flag_path'])
+        flag_p.write_text('active', encoding='utf-8')
+        try:
+            time.sleep(state['offline_gate_sleep_ms'] / 1000.0)
+        finally:
+            flag_p.unlink(missing_ok=True)
     sid = state.get('session_id') or ''
     ensure_stage_tables(sid, stage)
+    if stage == 'completed':
+        state['completed_gate_calls'] = state.get('completed_gate_calls', 0) + 1
+        if state.get('extra_complete_on_post_logout') and state['completed_gate_calls'] >= 2:
+            if not any(o['request_id'] == '99999999-9999-4999-8999-999999999977' for o in state['operation_requests']):
+                state['operation_requests'].append({'actor_user_id': OWNER_A_ID, 'operation': 'complete_session', 'request_id': '99999999-9999-4999-8999-999999999977', 'payload_hash': expected_complete_hash(sid, 2), 'result': {'id': sid}})
+                state['audit_events'].append({'session_id': sid, 'actor_user_id': OWNER_A_ID, 'action': 'SESSION_COMPLETED', 'request_id': '99999999-9999-4999-8999-999999999977'})
     auds = state['audit_events']
     ops = state['operation_requests']
     bare_mode = uses_bare_request_id_filter(sql)
@@ -414,7 +563,6 @@ elif "'players_present'" in sql:
             1 for o in ops
             if o['operation'] == 'complete_session' and row_matches_fixture_composite(o, sid, auds)
         )
-    # Apply explicit count overrides only when non-default negative tests set them directly beyond composite rows
     completed_audits = sum(1 for a in auds if a['session_id'] == sid and a['action'] == 'SESSION_COMPLETED')
     if stage == 'offline':
         lc, ver = 'in_progress', 2
@@ -435,9 +583,22 @@ elif "'players_present'" in sql:
         1 for a in auds if a['session_id'] == sid
         and any(ACTION_TO_OP.get(a['action']) == o['operation'] and o['actor_user_id'] == a['actor_user_id'] and o['request_id'] == a['request_id'] for o in ops)
     )
-    total_session_ops = sum(1 for o in ops if row_matches_fixture_composite(o, sid, auds))
-    save()
-    print(json.dumps({
+    distinct_mapped_audit_keys = len({
+        (a['actor_user_id'], ACTION_TO_OP[a['action']], a['request_id'])
+        for a in auds
+        if a['session_id'] == sid and a['action'] in ACTION_TO_OP and a.get('actor_user_id') and a.get('request_id')
+    })
+    related_ops = [o for o in ops if row_matches_fixture_composite(o, sid, auds)]
+    total_session_ops = len(related_ops)
+    orphan_session_ops = sum(
+        1 for o in related_ops
+        if not any(
+            a['session_id'] == sid and ACTION_TO_OP.get(a['action']) == o['operation']
+            and a['actor_user_id'] == o['actor_user_id'] and a['request_id'] == o['request_id']
+            for a in auds
+        )
+    )
+    payload_out = {
         'lifecycle': lc,
         'version': ver,
         'billing_input_version': 3,
@@ -455,9 +616,18 @@ elif "'players_present'" in sql:
         'charges': [100000, 100000],
         'payments': 0,
         'billing_current': True,
-    }))
-elif "json_agg(json_build_object('actor_user_id'" in sql:
-    # Pre-cleanup composite target capture query
+    }
+    if 'distinct_mapped_audit_keys' in sql:
+        payload_out['distinct_mapped_audit_keys'] = distinct_mapped_audit_keys
+    if 'orphan_session_operations' in sql:
+        payload_out['orphan_session_operations'] = orphan_session_ops
+    save()
+    print(json.dumps(payload_out))
+elif "json_agg(json_build_object('actor_user_id'" in sql and 'DELETE FROM operation_requests' not in sql:
+    if state.get('cleanup_targets_override_json') is not None:
+        save()
+        print(state['cleanup_targets_override_json'])
+        sys.exit(0)
     sid = state.get('session_id') or ''
     ensure_stage_tables(sid, state.get('last_stage', 'offline'))
     auds = state['audit_events']
@@ -474,15 +644,27 @@ elif 'DELETE FROM operation_requests' in sql:
         sys.exit(1)
     sid = state.get('session_id') or ''
     ensure_stage_tables(sid, state.get('last_stage', 'offline'))
+    # Check whether FOR UPDATE locks BEFORE checking marker inside DO $$
+    idx_for_update = sql.find('FOR UPDATE')
+    idx_marker_cmp = sql.find('<>')
+    locks_first = (idx_for_update != -1) and (idx_marker_cmp == -1 or idx_for_update < idx_marker_cmp)
+    if state.get('flip_marker_before_for_update'):
+        state['marker'] = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+        if locks_first:
+            save()
+            sys.exit(1)
+    if state.get('vanish_session_before_for_update'):
+        state['seeded'] = False
+        if 'ELSIF' in sql and 'vanished' in sql:
+            save()
+            sys.exit(1)
     auds = state['audit_events']
     ops = state['operation_requests']
     bare_mode = uses_bare_request_id_filter(sql)
     sid_aud_reqs = {a['request_id'] for a in auds if a['session_id'] == sid}
+    targets = []
     kept_ops = []
     for o in ops:
-        if state.get('skip_delete_attendance_op') and o['operation'] == 'record_attendance' and o['actor_user_id'] == OWNER_A_ID:
-            kept_ops.append(o)
-            continue
         if bare_mode:
             should_del = (
                 o['request_id'] in sid_aud_reqs
@@ -492,17 +674,29 @@ elif 'DELETE FROM operation_requests' in sql:
             )
         else:
             should_del = row_matches_fixture_composite(o, sid, auds)
-        if not should_del:
+        if should_del:
+            targets.append({'actor_user_id': o['actor_user_id'], 'operation': o['operation'], 'request_id': o['request_id']})
+            if state.get('skip_delete_attendance_op') and o['operation'] == 'record_attendance' and o['actor_user_id'] == OWNER_A_ID:
+                kept_ops.append(o)
+        else:
             kept_ops.append(o)
     state['operation_requests'] = kept_ops
     state['audit_events'] = [a for a in auds if a['session_id'] != sid]
     state['deleted'] = True
     save()
+    if "json_agg(json_build_object('actor_user_id'" in sql:
+        if state.get('cleanup_targets_override_json') is not None:
+            print(state['cleanup_targets_override_json'])
+        else:
+            print(json.dumps({'targets': targets}))
 elif "'revisions'" in sql and "'operations'" in sql:
+    if state.get('cleanup_remaining_override_json') is not None:
+        save()
+        print(state['cleanup_remaining_override_json'])
+        sys.exit(0)
     sid = state.get('session_id') or ''
     ops = state['operation_requests']
     auds = state['audit_events']
-    # Extract explicit composite tuples if caller passed captured keys
     captured_tuples = set(re.findall(r"\('([0-9a-f-]+)'::uuid,\s*'([^']+)',\s*'([0-9a-f-]+)'::uuid\)", sql))
     rem_ops = 0
     for o in ops:
@@ -599,49 +793,62 @@ function New-MockAndroidAppHarness {
     )
     $initRevActive = if ($Behavior.ContainsKey('InitialReverseActive')) { [bool]$Behavior['InitialReverseActive'] } else { $true }
     $customRevList = if ($Behavior.ContainsKey('CustomReverseList')) { [string]$Behavior['CustomReverseList'] } else { '' }
+    $gateFlagPath = Join-Path $Workspace.Root 'mock-offline-gate-active.flag'
+    $appDoneFlagPath = Join-Path $Workspace.Root 'mock-app-completed.flag'
     $state = [ordered]@{
-        Screen                       = 'guest_home'
-        ReverseActive                = $initRevActive
-        CustomReverseList            = $customRevList
-        ReverseSetCalls              = 0
-        ReverseRemoveCalls           = 0
-        ClearCalls                   = 0
-        ForceStopCalls               = 0
-        LaunchCalls                  = 0
-        DumpCount                    = 0
-        LoggedIn                     = $false
-        TypedInputs                  = [System.Collections.Generic.List[string]]::new()
-        AdbActions                   = [System.Collections.Generic.List[string]]::new()
-        MockDbStage                  = 'offline'
-        MemberPresent                = $false
-        GuestPresent                 = $false
-        Finalized                    = $false
-        Completed                    = $false
-        Started                      = $false
-        OfflineErrorVisible          = $false
-        OfflineSubmitted             = $false
-        OfflineErrorDumpsAfterSubmit = 0
-        OmitStartButton              = [bool]($Behavior['OmitStartButton'])
-        OfflineFakeSuccess           = [bool]($Behavior['OfflineFakeSuccess'])
-        LateOfflineFakeSuccess       = [bool]($Behavior['LateOfflineFakeSuccess'])
-        MergedSummaryHeading         = if ($Behavior.ContainsKey('MergedSummaryHeading')) { [bool]$Behavior['MergedSummaryHeading'] } else { $false }
-        OfflineNoError               = [bool]($Behavior['OfflineNoError'])
-        LoseAuthOnReopen             = [bool]($Behavior['LoseAuthOnReopen'])
-        LeaveResidualAfterLogout     = [bool]($Behavior['LeaveResidualAfterLogout'])
-        SwappedPlayerOrder           = [bool]($Behavior['SwappedPlayerOrder'])
-        ClippedSecondRow             = [bool]($Behavior['ClippedSecondRow'])
-        ScrolledRows                 = $false
-        FailReverseRestoreCount      = if ($Behavior.ContainsKey('FailReverseRestoreAfter')) { [int]$Behavior['FailReverseRestoreAfter'] } else { 999 }
-        FailFinallyReverse           = [bool]($Behavior['FailFinallyReverse'])
-        ThrowAfterOfflineRemove      = [bool]($Behavior['ThrowAfterOfflineRemove'])
-        FailDumpCleanup              = [bool]($Behavior['FailDumpCleanup'])
-        LastDumpPath                 = ''
-        DumpedPaths                  = [System.Collections.Generic.List[string]]::new()
-        PrivateCanaryInXml           = if ($Behavior.ContainsKey('PrivateCanaryInXml')) { [string]$Behavior['PrivateCanaryInXml'] } else { '' }
-        DeviceQemu                   = if ($Behavior.ContainsKey('DeviceQemu')) { [string]$Behavior['DeviceQemu'] } else { '1' }
-        DeviceAvdName                = if ($Behavior.ContainsKey('DeviceAvdName')) { [string]$Behavior['DeviceAvdName'] } else { 'bh07_api36' }
-        DeviceApkPath                = if ($Behavior.ContainsKey('DeviceApkPath')) { [string]$Behavior['DeviceApkPath'] } else { '/data/app/mock-bh07/base.apk' }
-        DeviceApkSha256              = if ($Behavior.ContainsKey('DeviceApkSha256')) { [string]$Behavior['DeviceApkSha256'] } else { [string]$Workspace.ApkSha256 }
+        Screen                          = 'guest_home'
+        ReverseActive                   = $initRevActive
+        CustomReverseList               = $customRevList
+        ConflictBeforeRemove            = [bool]($Behavior['ConflictBeforeRemove'])
+        ReverseSetCalls                 = 0
+        ReverseRemoveCalls              = 0
+        ClearCalls                      = 0
+        ForceStopCalls                  = 0
+        LaunchCalls                     = 0
+        DumpCount                       = 0
+        LoggedIn                        = $false
+        TypedInputs                     = [System.Collections.Generic.List[string]]::new()
+        AdbActions                      = [System.Collections.Generic.List[string]]::new()
+        MockDbStage                     = 'offline'
+        MemberPresent                   = $false
+        GuestPresent                    = $false
+        Finalized                       = $false
+        Completed                       = $false
+        Started                         = $false
+        OfflineErrorVisible             = $false
+        OfflineSubmitted                = $false
+        OfflineErrorDumpsAfterSubmit    = 0
+        TransientFakeSuccessBanner      = [bool]($Behavior['TransientFakeSuccessBanner'])
+        TransientBannerActiveNow        = $false
+        FakeSuccessOnlyDuringOfflineGate = [bool]($Behavior['FakeSuccessOnlyDuringOfflineGate'])
+        GateFakeSuccessInjected         = $false
+        GateActiveFlagPath              = $gateFlagPath
+        OmitStartButton                 = [bool]($Behavior['OmitStartButton'])
+        OfflineFakeSuccess              = [bool]($Behavior['OfflineFakeSuccess'])
+        LateOfflineFakeSuccess          = [bool]($Behavior['LateOfflineFakeSuccess'])
+        MergedSummaryHeading            = if ($Behavior.ContainsKey('MergedSummaryHeading')) { [bool]$Behavior['MergedSummaryHeading'] } else { $false }
+        OfflineNoError                  = [bool]($Behavior['OfflineNoError'])
+        LoseAuthOnReopen                = [bool]($Behavior['LoseAuthOnReopen'])
+        LeaveResidualAfterLogout        = [bool]($Behavior['LeaveResidualAfterLogout'])
+        SwappedPlayerOrder              = [bool]($Behavior['SwappedPlayerOrder'])
+        ClippedSecondRow                = [bool]($Behavior['ClippedSecondRow'])
+        ClippedButtonStub26px           = [bool]($Behavior['ClippedButtonStub26px'])
+        MissingPeerLabelWithButton      = [bool]($Behavior['MissingPeerLabelWithButton'])
+        ScrolledRows                    = $false
+        FailReverseRestoreCount         = if ($Behavior.ContainsKey('FailReverseRestoreAfter')) { [int]$Behavior['FailReverseRestoreAfter'] } else { 999 }
+        FailFinallyReverse              = [bool]($Behavior['FailFinallyReverse'])
+        ThrowAfterOfflineRemove         = [bool]($Behavior['ThrowAfterOfflineRemove'])
+        FailDumpCleanup                 = [bool]($Behavior['FailDumpCleanup'])
+        FailDumpVerifyShellError        = [bool]($Behavior['FailDumpVerifyShellError'])
+        LastDumpPath                    = ''
+        DeviceFiles                     = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        DumpedPaths                     = [System.Collections.Generic.List[string]]::new()
+        PrivateCanaryInXml              = if ($Behavior.ContainsKey('PrivateCanaryInXml')) { [string]$Behavior['PrivateCanaryInXml'] } else { '' }
+        DeviceQemu                      = if ($Behavior.ContainsKey('DeviceQemu')) { [string]$Behavior['DeviceQemu'] } else { '1' }
+        DeviceAvdName                   = if ($Behavior.ContainsKey('DeviceAvdName')) { [string]$Behavior['DeviceAvdName'] } else { 'bh07_api36' }
+        DeviceApkPath                   = if ($Behavior.ContainsKey('DeviceApkPath')) { [string]$Behavior['DeviceApkPath'] } else { '/data/app/mock-bh07/base.apk' }
+        DeviceApkSha256                 = if ($Behavior.ContainsKey('DeviceApkSha256')) { [string]$Behavior['DeviceApkSha256'] } else { [string]$Workspace.ApkSha256 }
+        NowUtc                          = [datetime]::UtcNow
     }
 
     $renderScreenXml = {
@@ -709,8 +916,26 @@ function New-MockAndroidAppHarness {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc "Tổng kết buổi`nSố có mặt, vắng và tổng hợp tài chính theo quyền" -Clickable $true -Bounds '[40,780][1040,920]'))
                 }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Danh sách đăng ký' -Bounds '[40,960][600,1020]'))
-                if ($st.ClippedSecondRow -and (-not $st.ScrolledRows)) {
-                    # Clipped scenario: Guest A is fully visible top, Member A is partially clipped at bottom without button until scrolled
+                if ($st.MissingPeerLabelWithButton) {
+                    # Adversarial AN6: Member A visible (no button), Guest A label missing from flat tree, but Guest A's button is visible below
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,1060][400,1120]'))
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã xác nhận · Có mặt' -Bounds '[80,1130][680,1190]'))
+                    if ($lc -ceq 'Đang diễn ra' -and (-not $st.GuestPresent)) {
+                        [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,1500][300,1580]'))
+                    }
+                } elseif ($st.ClippedButtonStub26px -and (-not $st.ScrolledRows)) {
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Guest A' -Bounds '[80,1060][400,1120]'))
+                    $gStatus = if ($st.GuestPresent) { 'Đã xác nhận · Có mặt' } else { 'Đã xác nhận · Chưa điểm danh' }
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc $gStatus -Bounds '[80,1130][680,1190]'))
+                    if ($lc -ceq 'Đang diễn ra' -and (-not $st.GuestPresent)) {
+                        [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,1200][300,1280]'))
+                    }
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,2040][400,2100]'))
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã xác nhận · Chưa điểm danh' -Bounds '[80,2110][680,2170]'))
+                    if ($lc -ceq 'Đang diễn ra' -and (-not $st.MemberPresent)) {
+                        [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,2180][300,2206]'))
+                    }
+                } elseif ($st.ClippedSecondRow -and (-not $st.ScrolledRows)) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Guest A' -Bounds '[80,1060][400,1120]'))
                     $gStatus = if ($st.GuestPresent) { 'Đã xác nhận · Có mặt' } else { 'Đã xác nhận · Chưa điểm danh' }
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc $gStatus -Bounds '[80,1130][680,1190]'))
@@ -718,7 +943,7 @@ function New-MockAndroidAppHarness {
                         [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,1200][300,1280]'))
                     }
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,2130][400,2170]'))
-                } elseif ($st.SwappedPlayerOrder -or ($st.ClippedSecondRow -and $st.ScrolledRows)) {
+                } elseif ($st.SwappedPlayerOrder -or ($st.ClippedSecondRow -and $st.ScrolledRows) -or ($st.ClippedButtonStub26px -and $st.ScrolledRows)) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Guest A' -Bounds '[80,1060][400,1120]'))
                     $gStatus = if ($st.GuestPresent) { 'Đã xác nhận · Có mặt' } else { 'Đã xác nhận · Chưa điểm danh' }
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc $gStatus -Bounds '[80,1130][680,1190]'))
@@ -758,6 +983,9 @@ function New-MockAndroidAppHarness {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Kết thúc buổi chơi' -Clickable $true -Enabled $true -Bounds '[40,700][1040,800]'))
                 }
                 [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Chi phí (200,000 VNĐ)' -Bounds '[40,900][600,960]'))
+                if ($st.TransientBannerActiveNow) {
+                    [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã kết thúc buổi chơi.' -Bounds '[40,2000][1040,2080]'))
+                }
                 if ($st.OfflineErrorVisible) {
                     [void]$nodes.Add((New-UiNodeXml -ContentDesc 'Đã xảy ra lỗi. Vui lòng thử lại sau.' -Bounds '[40,2100][1040,2200]'))
                 }
@@ -819,12 +1047,23 @@ function New-MockAndroidAppHarness {
             return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         }
         if ($sub -ceq 'exec-out') {
-            if ($state.OfflineSubmitted -and $state.LateOfflineFakeSuccess) {
+            if ($state.OfflineSubmitted) {
                 $state.OfflineErrorDumpsAfterSubmit++
-                if ($state.OfflineErrorDumpsAfterSubmit -ge 2) {
+                if ($state.LateOfflineFakeSuccess -and $state.OfflineErrorDumpsAfterSubmit -ge 2) {
                     $state.Completed = $true
                     $state.OfflineErrorVisible = $false
                     $state.Screen = 'session_detail'
+                }
+                if ($state.TransientFakeSuccessBanner) {
+                    $state.TransientBannerActiveNow = ($state.OfflineErrorDumpsAfterSubmit -eq 2)
+                }
+                if ($state.FakeSuccessOnlyDuringOfflineGate) {
+                    if ((Test-Path -LiteralPath $state.GateActiveFlagPath) -and (-not $state.GateFakeSuccessInjected)) {
+                        $state.GateFakeSuccessInjected = $true
+                        $state.TransientBannerActiveNow = $true
+                    } else {
+                        $state.TransientBannerActiveNow = $false
+                    }
                 }
             }
             return [pscustomobject]@{ ExitCode = 0; StdOut = (& $renderScreenXml $state); StdErr = '' }
@@ -866,23 +1105,21 @@ function New-MockAndroidAppHarness {
                 return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
             }
             if ($shCmd -ceq 'rm') {
+                $rmTarget = if ($FullArgs.Count -ge 6) { [string]$FullArgs[5] } else { '' }
                 if ($state.FailDumpCleanup) {
                     return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'rm denied' }
                 }
+                [void]$state.DeviceFiles.Remove($rmTarget)
                 $state.LastDumpPath = ''
                 return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
-            }
-            if ($shCmd -ceq 'sh' -or $shCmd -ceq 'test' -or $shCmd -ceq 'ls') {
-                if ($state.FailDumpCleanup -or (-not [string]::IsNullOrEmpty($state.LastDumpPath))) {
-                    return [pscustomobject]@{ ExitCode = 1; StdOut = 'PRESENT'; StdErr = '' }
-                }
-                return [pscustomobject]@{ ExitCode = 0; StdOut = 'ABSENT'; StdErr = '' }
             }
             if ($shCmd -ceq 'uiautomator') {
                 $state.DumpCount++
                 if ($FullArgs.Count -ge 6) {
-                    $state.LastDumpPath = [string]$FullArgs[5]
-                    [void]$state.DumpedPaths.Add([string]$FullArgs[5])
+                    $dp = [string]$FullArgs[5]
+                    $state.LastDumpPath = $dp
+                    [void]$state.DeviceFiles.Add($dp)
+                    [void]$state.DumpedPaths.Add($dp)
                 }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = "UI hierchary dumped to: $($state.LastDumpPath)"; StdErr = '' }
             }
@@ -893,7 +1130,7 @@ function New-MockAndroidAppHarness {
                     return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
                 }
                 if ($inOp -ceq 'swipe') {
-                    if ($state.ClippedSecondRow) {
+                    if ($state.ClippedSecondRow -or $state.ClippedButtonStub26px) {
                         $state.ScrolledRows = $true
                     }
                     return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
@@ -931,10 +1168,12 @@ function New-MockAndroidAppHarness {
                         }
                         'session_detail' {
                             if ($y -ge 400 -and $y -le 500) { $state.Started = $true }
-                            elseif ($state.ClippedSecondRow -and $state.ScrolledRows) {
+                            elseif ($state.MissingPeerLabelWithButton) {
+                                if ($y -ge 1500 -and $y -le 1580) { $state.GuestPresent = $true }
+                            } elseif (($state.ClippedSecondRow -or $state.ClippedButtonStub26px) -and $state.ScrolledRows) {
                                 if ($y -ge 1200 -and $y -le 1280) { $state.GuestPresent = $true }
                                 elseif ($y -ge 1500 -and $y -le 1580) { $state.MemberPresent = $true }
-                            } elseif ($state.ClippedSecondRow) {
+                            } elseif ($state.ClippedSecondRow -or $state.ClippedButtonStub26px) {
                                 if ($y -ge 1200 -and $y -le 1280) { $state.GuestPresent = $true }
                             } elseif ($state.SwappedPlayerOrder) {
                                 if ($y -ge 1200 -and $y -le 1280) { $state.GuestPresent = $true }
@@ -959,6 +1198,9 @@ function New-MockAndroidAppHarness {
                         'finalize_dialog' {
                             if ($y -ge 1040 -and $y -le 1140) {
                                 $state.Finalized = $true
+                                if ($state.ConflictBeforeRemove -and $state.ReverseActive) {
+                                    $state.CustomReverseList = "UsbFfs tcp:54321 tcp:59999`n"
+                                }
                                 $state.Screen = 'session_finance'
                             }
                         }
@@ -967,6 +1209,7 @@ function New-MockAndroidAppHarness {
                                 if ($state.ReverseActive) {
                                     $state.Completed = $true
                                     $state.MockDbStage = 'completed'
+                                    [System.IO.File]::WriteAllText($appDoneFlagPath, 'completed', [System.Text.UTF8Encoding]::new($false))
                                     $state.Screen = 'session_detail'
                                 } else {
                                     $state.OfflineSubmitted = $true
@@ -988,6 +1231,23 @@ function New-MockAndroidAppHarness {
                     return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
                 }
             }
+            # AN14: Faithful ADB shell argument joining (`adb` joins args with spaces for /system/bin/sh -c)
+            $joinedShell = ($FullArgs[3..($FullArgs.Count - 1)] -join ' ').Trim()
+            if ($joinedShell -cmatch '^sh\s+-c\s+test\b') {
+                # Unquoted nested `sh -c test ! -e ... && echo ABSENT || echo PRESENT`:
+                # inner `sh -c` only sees `test` (exit 1), so outer shell prints PRESENT!
+                return [pscustomobject]@{ ExitCode = 0; StdOut = 'PRESENT'; StdErr = '' }
+            }
+            if ($joinedShell -cmatch "^if \[ ! -e '([^']+)' \]; then echo ABSENT; else echo PRESENT; fi$") {
+                if ($state.FailDumpVerifyShellError) {
+                    return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'sh: verify failed' }
+                }
+                $chkPath = $Matches[1]
+                if ($state.FailDumpCleanup -or $state.DeviceFiles.Contains($chkPath)) {
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = 'PRESENT'; StdErr = '' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; StdOut = 'ABSENT'; StdErr = '' }
+            }
         }
         return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = "Unhandled mock adb command: $sub" }
     }.GetNewClosure()
@@ -1002,7 +1262,8 @@ function New-MockAndroidAppHarness {
         State         = $state
         AdbRunner     = $adbRunner
         FixtureRunner = $fixtureRunner
-        SleepBlock    = { param([int]$ms) }
+        SleepBlock    = { param([int]$ms) $state.NowUtc = $state.NowUtc.AddMilliseconds($ms) }.GetNewClosure()
+        UtcNowBlock   = { $state.NowUtc }.GetNewClosure()
     }
 }
 
@@ -1029,6 +1290,7 @@ try {
             @{ Argv = @('-FixtureLabel', 'android-r1', '-OutDir', '.build/bh07-android-lifecycle', '-DryRun'); Expected = 'GUARD_INVALID_OUT_DIR' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-OutDir', 'scripts/outside', '-DryRun'); Expected = 'GUARD_INVALID_OUT_DIR' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-PackageName', 'com.other.app', '-DryRun'); Expected = 'GUARD_INVALID_PACKAGE' },
+            @{ Argv = @('-FixtureLabel', 'android-r1', '-ExpectedAvdName', 'rogue_avd', '-DryRun'); Expected = 'GUARD_INVALID_AVD' },
             @{ Argv = @('-FixtureLabel', 'android-r1', '-DryRun', '--bogus'); Expected = 'GUARD_UNEXPECTED_ARGS' }
         )
         foreach ($bc in $badCases) {
@@ -1252,7 +1514,7 @@ try {
     Invoke-Control 'android_e2e_clean_pass_with_mock_adb_and_mock_docker' {
         $ws = New-MockAndroidWorkspace -Name 'e2e-pass'
         $mock = New-MockAndroidAppHarness -Workspace $ws
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-pass' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 5000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-pass' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 5000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
 
         Assert-Equal $res.ExitCode 0 "Clean E2E exits 0 (case_error=$($res.Receipt['case_error']), cleanup=$($res.Receipt['cleanup'] | ConvertTo-Json -Compress))"
         Assert-Equal $res.Receipt['verdict'] 'PASS' "Verdict PASS"
@@ -1264,6 +1526,7 @@ try {
         Assert-Equal $res.Receipt['steps']['step_f']['status'] 'PASS' "Step f PASS"
         Assert-Equal $res.Receipt['gates']['offline']['counts']['complete_operations'] 0 "Offline ops=0"
         Assert-Equal $res.Receipt['gates']['completed']['counts']['complete_operations'] 1 "Completed ops=1"
+        Assert-Equal $res.Receipt['gates']['post_logout_completed']['counts']['complete_operations'] 1 "Post-logout ops=1"
         Assert-Equal $res.Receipt['cleanup']['cleanup_ok'] $true "Cleanup ok"
         Assert-Equal $res.Receipt['cleanup']['fixture_verified_absent'] $true "Fixture verified absent"
         Assert-True $mock.State.ReverseActive "adb reverse restored"
@@ -1274,7 +1537,7 @@ try {
     Invoke-Control 'android_e2e_node_not_found_fails_with_fixed_code_and_runs_cleanup' {
         $ws = New-MockAndroidWorkspace -Name 'e2e-missing-node'
         $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ OmitStartButton = $true }
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-miss' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 250 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-miss' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 250 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
 
         Assert-Equal $res.ExitCode 2 "Missing node exits 2 FAIL"
         Assert-Equal $res.Receipt['verdict'] 'FAIL' "Verdict FAIL"
@@ -1287,7 +1550,7 @@ try {
     Invoke-Control 'android_e2e_offline_fake_success_and_missing_error_fail_exit_2' {
         $ws1 = New-MockAndroidWorkspace -Name 'e2e-fake-ok'
         $mock1 = New-MockAndroidAppHarness -Workspace $ws1 -Behavior @{ OfflineFakeSuccess = $true }
-        $res1 = Invoke-AndroidLifecycleRun -RepoRoot $ws1.Root -FixtureLabel 'android-r1' -Label 'ctrl-fake' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock1.AdbRunner -InjectedFixtureRunner $mock1.FixtureRunner -InjectedSleepBlock $mock1.SleepBlock
+        $res1 = Invoke-AndroidLifecycleRun -RepoRoot $ws1.Root -FixtureLabel 'android-r1' -Label 'ctrl-fake' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock1.AdbRunner -InjectedFixtureRunner $mock1.FixtureRunner -InjectedSleepBlock $mock1.SleepBlock -InjectedUtcNowBlock $mock1.UtcNowBlock
         Assert-Equal $res1.ExitCode 2 "Offline fake success exits 2"
         Assert-Equal $res1.Receipt['case_error'] 'OFFLINE_FAKE_SUCCESS' "Exact OFFLINE_FAKE_SUCCESS code"
         Assert-Equal $res1.Receipt['cleanup']['cleanup_ok'] $true "Cleanup restored reverse and deleted fixture"
@@ -1295,7 +1558,7 @@ try {
 
         $ws2 = New-MockAndroidWorkspace -Name 'e2e-no-err'
         $mock2 = New-MockAndroidAppHarness -Workspace $ws2 -Behavior @{ OfflineNoError = $true }
-        $res2 = Invoke-AndroidLifecycleRun -RepoRoot $ws2.Root -FixtureLabel 'android-r1' -Label 'ctrl-noerr' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 250 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock2.AdbRunner -InjectedFixtureRunner $mock2.FixtureRunner -InjectedSleepBlock $mock2.SleepBlock
+        $res2 = Invoke-AndroidLifecycleRun -RepoRoot $ws2.Root -FixtureLabel 'android-r1' -Label 'ctrl-noerr' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 250 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock2.AdbRunner -InjectedFixtureRunner $mock2.FixtureRunner -InjectedSleepBlock $mock2.SleepBlock -InjectedUtcNowBlock $mock2.UtcNowBlock
         Assert-Equal $res2.ExitCode 2 "Offline missing error exits 2"
         Assert-Equal $res2.Receipt['case_error'] 'OFFLINE_ERROR_MISSING' "Exact OFFLINE_ERROR_MISSING code"
         Assert-Equal $res2.Receipt['cleanup']['cleanup_ok'] $true "Cleanup ok after missing error"
@@ -1304,7 +1567,7 @@ try {
     Invoke-Control 'android_e2e_offline_gate_has_operation_fails_exit_2' {
         $ws = New-MockAndroidWorkspace -Name 'e2e-offgate-op1' -DbConfig @{ offline_complete_operations = 1 }
         $mock = New-MockAndroidAppHarness -Workspace $ws
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-offop1' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-offop1' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
         Assert-Equal $res.ExitCode 2 "Offline gate operation=1 exits 2"
         Assert-Equal $res.Receipt['case_error'] 'GATE_NONZERO_EXIT' "Offline gate nonzero detected"
         Assert-Equal $res.Receipt['steps']['step_d']['attempted'] $false "Stopped before step d"
@@ -1316,7 +1579,7 @@ try {
         foreach ($badCount in @(0, 2)) {
             $ws = New-MockAndroidWorkspace -Name "e2e-comp-$badCount" -DbConfig @{ completed_operations_count = $badCount }
             $mock = New-MockAndroidAppHarness -Workspace $ws
-            $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label "ctrl-c$badCount" -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+            $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label "ctrl-c$badCount" -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
             Assert-Equal $res.ExitCode 2 "Completed ops=$badCount exits 2"
             Assert-Equal $res.Receipt['case_error'] 'GATE_NONZERO_EXIT' "Completed gate nonzero detected for $badCount"
             Assert-Equal $res.Receipt['steps']['step_e']['attempted'] $false "Stopped before step e"
@@ -1327,14 +1590,14 @@ try {
     Invoke-Control 'android_e2e_reopen_lost_session_and_logout_residual_fail_exit_2' {
         $ws1 = New-MockAndroidWorkspace -Name 'e2e-reopen-lost'
         $mock1 = New-MockAndroidAppHarness -Workspace $ws1 -Behavior @{ LoseAuthOnReopen = $true }
-        $res1 = Invoke-AndroidLifecycleRun -RepoRoot $ws1.Root -FixtureLabel 'android-r1' -Label 'ctrl-reopen' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock1.AdbRunner -InjectedFixtureRunner $mock1.FixtureRunner -InjectedSleepBlock $mock1.SleepBlock
+        $res1 = Invoke-AndroidLifecycleRun -RepoRoot $ws1.Root -FixtureLabel 'android-r1' -Label 'ctrl-reopen' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock1.AdbRunner -InjectedFixtureRunner $mock1.FixtureRunner -InjectedSleepBlock $mock1.SleepBlock -InjectedUtcNowBlock $mock1.UtcNowBlock
         Assert-Equal $res1.ExitCode 2 "Lost session on reopen exits 2"
         Assert-Equal $res1.Receipt['case_error'] 'REOPEN_NOT_LOGGED_IN' "Exact REOPEN_NOT_LOGGED_IN code"
         Assert-Equal $res1.Receipt['cleanup']['cleanup_ok'] $true "Cleanup ok"
 
         $ws2 = New-MockAndroidWorkspace -Name 'e2e-logout-res'
         $mock2 = New-MockAndroidAppHarness -Workspace $ws2 -Behavior @{ LeaveResidualAfterLogout = $true }
-        $res2 = Invoke-AndroidLifecycleRun -RepoRoot $ws2.Root -FixtureLabel 'android-r1' -Label 'ctrl-logout' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock2.AdbRunner -InjectedFixtureRunner $mock2.FixtureRunner -InjectedSleepBlock $mock2.SleepBlock
+        $res2 = Invoke-AndroidLifecycleRun -RepoRoot $ws2.Root -FixtureLabel 'android-r1' -Label 'ctrl-logout' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock2.AdbRunner -InjectedFixtureRunner $mock2.FixtureRunner -InjectedSleepBlock $mock2.SleepBlock -InjectedUtcNowBlock $mock2.UtcNowBlock
         Assert-Equal $res2.ExitCode 2 "Residual data after logout exits 2"
         Assert-Equal $res2.Receipt['case_error'] 'LOGOUT_RESIDUAL_DATA' "Exact LOGOUT_RESIDUAL_DATA code"
         Assert-Equal $res2.Receipt['cleanup']['cleanup_ok'] $true "Cleanup ok"
@@ -1344,7 +1607,7 @@ try {
         # Case A: crash immediately after removing adb reverse => finally restores reverse & cleans fixture
         $wsA = New-MockAndroidWorkspace -Name 'e2e-crash-offline'
         $mockA = New-MockAndroidAppHarness -Workspace $wsA -Behavior @{ ThrowAfterOfflineRemove = $true }
-        $resA = Invoke-AndroidLifecycleRun -RepoRoot $wsA.Root -FixtureLabel 'android-r1' -Label 'ctrl-crash' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockA.AdbRunner -InjectedFixtureRunner $mockA.FixtureRunner -InjectedSleepBlock $mockA.SleepBlock
+        $resA = Invoke-AndroidLifecycleRun -RepoRoot $wsA.Root -FixtureLabel 'android-r1' -Label 'ctrl-crash' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockA.AdbRunner -InjectedFixtureRunner $mockA.FixtureRunner -InjectedSleepBlock $mockA.SleepBlock -InjectedUtcNowBlock $mockA.UtcNowBlock
         Assert-Equal $resA.ExitCode 1 "Mid-offline crash exits 1 ERROR"
         Assert-True $mockA.State.ReverseActive "finally restored reverse after mid-offline crash"
         Assert-Equal $resA.Receipt['cleanup']['reverse_restored'] $true "reverse_restored=true"
@@ -1353,7 +1616,7 @@ try {
         # Case B: all steps pass, but final reverse restore fails => verdict becomes ERROR exit 1 (never PASS)
         $wsB = New-MockAndroidWorkspace -Name 'e2e-rev-fail'
         $mockB = New-MockAndroidAppHarness -Workspace $wsB -Behavior @{ FailFinallyReverse = $true }
-        $resB = Invoke-AndroidLifecycleRun -RepoRoot $wsB.Root -FixtureLabel 'android-r1' -Label 'ctrl-revfail' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockB.AdbRunner -InjectedFixtureRunner $mockB.FixtureRunner -InjectedSleepBlock $mockB.SleepBlock
+        $resB = Invoke-AndroidLifecycleRun -RepoRoot $wsB.Root -FixtureLabel 'android-r1' -Label 'ctrl-revfail' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockB.AdbRunner -InjectedFixtureRunner $mockB.FixtureRunner -InjectedSleepBlock $mockB.SleepBlock -InjectedUtcNowBlock $mockB.UtcNowBlock
         Assert-Equal $resB.ExitCode 1 "Failed final reverse restore blocks PASS and exits 1"
         Assert-Equal $resB.Receipt['verdict'] 'ERROR' "Verdict ERROR on reverse restore failure"
         Assert-Equal $resB.Receipt['cleanup']['cleanup_ok'] $false "cleanup_ok=false"
@@ -1361,7 +1624,7 @@ try {
         # Case C: all steps pass, but fixture cleanup fails => verdict ERROR exit 1
         $wsC = New-MockAndroidWorkspace -Name 'e2e-cln-fail' -DbConfig @{ cleanup_fail_sql = $true }
         $mockC = New-MockAndroidAppHarness -Workspace $wsC
-        $resC = Invoke-AndroidLifecycleRun -RepoRoot $wsC.Root -FixtureLabel 'android-r1' -Label 'ctrl-clnfail' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockC.AdbRunner -InjectedFixtureRunner $mockC.FixtureRunner -InjectedSleepBlock $mockC.SleepBlock
+        $resC = Invoke-AndroidLifecycleRun -RepoRoot $wsC.Root -FixtureLabel 'android-r1' -Label 'ctrl-clnfail' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockC.AdbRunner -InjectedFixtureRunner $mockC.FixtureRunner -InjectedSleepBlock $mockC.SleepBlock -InjectedUtcNowBlock $mockC.UtcNowBlock
         Assert-Equal $resC.ExitCode 1 "Failed fixture cleanup blocks PASS and exits 1"
         Assert-Equal $resC.Receipt['verdict'] 'ERROR' "Verdict ERROR on cleanup failure"
         Assert-Equal $resC.Receipt['cleanup']['cleanup_ok'] $false "cleanup_ok=false"
@@ -1372,7 +1635,7 @@ try {
         $canaryXml = 'CANARY_XML_NODE_VALUE_8822_aaaaaaaa-1111-4111-8111-111111111111'
         $ws = New-MockAndroidWorkspace -Name 'e2e-redact'
         $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ PrivateCanaryInXml = $canaryXml }
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-redact' -OutDir '.build/out-redact' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword $canaryPass -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-redact' -OutDir '.build/out-redact' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword $canaryPass -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
 
         Assert-Equal $res.ExitCode 0 "Redaction control run exits 0"
         $receiptFile = Join-Path $ws.Root $res.Receipt['receipt_path']
@@ -1384,7 +1647,7 @@ try {
         Assert-True (-not ($receiptRaw -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) "Receipt contains zero raw UUIDs"
 
         # Check all non-ownership output artifacts under .build/bh07-android-lifecycle also lack raw UUIDs
-        $lcFiles = @(Get-ChildItem -LiteralPath (Join-Path $ws.Root '.build\bh07-android-lifecycle') -File | Where-Object { $_.Name -notlike '*-ownership.json' })
+        $lcFiles = @(Get-ChildItem -LiteralPath (Join-Path $ws.Root '.build\bh07-android-lifecycle') -Recurse -File | Where-Object { $_.Name -notlike '*-ownership.json' })
         foreach ($lf in $lcFiles) {
             $txt = [System.IO.File]::ReadAllText($lf.FullName, [System.Text.UTF8Encoding]::new($false))
             Assert-True (-not ($txt -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) "Redacted fixture file $($lf.Name) has zero raw UUIDs"
@@ -1409,15 +1672,18 @@ try {
         $findNodesAst = $uiAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Find-AndroidUiNodes' }, $true)
         $getDumpAst = $uiAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-AndroidUiDump' }, $true)
 
-        # Mutant M1: Drop OFFLINE_FAKE_SUCCESS forbidden condition check in step (c) (including late fake success after error)
+        # Mutant M1: Drop OFFLINE_FAKE_SUCCESS forbidden condition check in step (c) => run falsely PASSes (exit 0)
         $m1Pat = 'if\s*\(&\s*\$testOfflineForbidden\s+\$(?:lastSampleTree|preReconnectTree)\)\s*\{\s*Fail-LifecycleCheck\s*''OFFLINE_FAKE_SUCCESS''[^\}]+\}'
-        Assert-Equal ([regex]::Matches($invokeRunAst.Extent.Text, $m1Pat)).Count 2 "Exact two OFFLINE_FAKE_SUCCESS checks in offline window and pre-reconnect"
+        Assert-Equal ([regex]::Matches($invokeRunAst.Extent.Text, $m1Pat)).Count 3 "Exact three OFFLINE_FAKE_SUCCESS checks in offline window, async DB gate poll, and pre-reconnect"
         $m1Text = ($invokeRunAst.Extent.Text -replace 'function\s+Invoke-AndroidLifecycleRun', 'function Invoke-AndroidLifecycleRunMut1') -replace $m1Pat, 'if ($false) { }'
         . ([scriptblock]::Create($m1Text))
         $wsM1 = New-MockAndroidWorkspace -Name 'mut-m1'
-        $mockM1 = New-MockAndroidAppHarness -Workspace $wsM1 -Behavior @{ LateOfflineFakeSuccess = $true; MergedSummaryHeading = $true }
-        $resM1 = Invoke-AndroidLifecycleRunMut1 -RepoRoot $wsM1.Root -FixtureLabel 'android-r1' -Label 'mut1' -OutDir '.build/out-mut' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 1000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockM1.AdbRunner -InjectedFixtureRunner $mockM1.FixtureRunner -InjectedSleepBlock $mockM1.SleepBlock
-        Assert-True ($resM1.Receipt['case_error'] -cne 'OFFLINE_FAKE_SUCCESS') "Mutant M1 lost OFFLINE_FAKE_SUCCESS classification"
+        $mockM1 = New-MockAndroidAppHarness -Workspace $wsM1 -Behavior @{ TransientFakeSuccessBanner = $true }
+        $resM1 = Invoke-AndroidLifecycleRunMut1 -RepoRoot $wsM1.Root -FixtureLabel 'android-r1' -Label 'mut1' -OutDir '.build/out-mut' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockM1.AdbRunner -InjectedFixtureRunner $mockM1.FixtureRunner -InjectedSleepBlock $mockM1.SleepBlock -InjectedUtcNowBlock $mockM1.UtcNowBlock
+        Assert-Equal $resM1.ExitCode 0 "Mutant M1 dropping OFFLINE_FAKE_SUCCESS checks falsely PASSed E2E (exit 0)"
+        Assert-Equal $resM1.Receipt['verdict'] 'PASS' "Mutant M1 falsely reported verdict PASS"
+        Assert-Equal $resM1.Receipt['steps']['step_c']['status'] 'PASS' "Mutant M1 falsely passed step_c"
+        Assert-Equal $resM1.Receipt['steps']['step_d']['attempted'] $true "Mutant M1 proceeded to step_d"
 
         # Mutant M2: Relax label validation in Invoke-AndroidLifecycleRun to accept firefox-r1
         $m2Pat = 'if\s*\(-not\s*\(Test-AndroidFixtureLabel\s*-Value\s*\$FixtureLabel\)\)\s*\{'
@@ -1435,7 +1701,7 @@ try {
         . ([scriptblock]::Create($m3Text))
         $wsM3 = New-MockAndroidWorkspace -Name 'mut-m3'
         $mockM3 = New-MockAndroidAppHarness -Workspace $wsM3 -Behavior @{ ThrowAfterOfflineRemove = $true }
-        $resM3 = Invoke-AndroidLifecycleRunMut3 -RepoRoot $wsM3.Root -FixtureLabel 'android-r1' -Label 'mut3' -OutDir '.build/out-mut' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 1000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockM3.AdbRunner -InjectedFixtureRunner $mockM3.FixtureRunner -InjectedSleepBlock $mockM3.SleepBlock
+        $resM3 = Invoke-AndroidLifecycleRunMut3 -RepoRoot $wsM3.Root -FixtureLabel 'android-r1' -Label 'mut3' -OutDir '.build/out-mut' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 1000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockM3.AdbRunner -InjectedFixtureRunner $mockM3.FixtureRunner -InjectedSleepBlock $mockM3.SleepBlock -InjectedUtcNowBlock $mockM3.UtcNowBlock
         Assert-Equal $resM3.ExitCode 1 "Mutant M3 crash exited 1"
         Assert-True (-not $mockM3.State.ReverseActive) "Mutant M3 left adb reverse removed after crash"
 
@@ -1470,8 +1736,8 @@ try {
         Assert-Equal $m5Hit.Count 1 "Mutant M5 falsely matched multiline tab node with exact search"
 
         # Mutant M6: Drop post-dump shared deadline check in Get-AndroidUiDump => overtime dump falsely succeeds
-        $m6Pat = 'if\s*\(\$null\s*-ne\s*\$DeadlineUtc\s*-and\s*\(\[datetime\]::UtcNow\s*-gt\s*\[datetime\]\$DeadlineUtc\)\)\s*\{\s*Fail-AndroidUi\s*''UI_WAIT_TIMEOUT''[^\}]+\}'
-        Assert-Equal ([regex]::Matches($getDumpAst.Extent.Text, $m6Pat)).Count 1 "Exact single post-dump deadline check"
+        $m6Pat = 'if\s*\(\$null\s*-ne\s*\$DeadlineUtc\s*-and\s*\(\(&\s*\$nowFn\)\s*-gt\s*\[datetime\]\$DeadlineUtc\)\)\s*\{\s*Fail-AndroidUi\s*''UI_WAIT_TIMEOUT''[^\}]+\}'
+        Assert-Equal ([regex]::Matches($getDumpAst.Extent.Text, $m6Pat)).Count 2 "Exact two post-dump deadline checks (post-cat and post-parse)"
         $m6Text = ($getDumpAst.Extent.Text -replace 'function\s+Get-AndroidUiDump', 'function Get-AndroidUiDumpMut6') -replace $m6Pat, ''
         . ([scriptblock]::Create($m6Text))
         $m6Late = Get-AndroidUiDumpMut6 -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -TimeoutMs 100 -DeadlineUtc ([datetime]::UtcNow.AddMilliseconds(80)) -InjectedAdbRunner ({
@@ -1498,7 +1764,7 @@ try {
 
         $wsPass = New-MockAndroidWorkspace -Name 'an1-receipt'
         $mockPass = New-MockAndroidAppHarness -Workspace $wsPass
-        $resPass = Invoke-AndroidLifecycleRun -RepoRoot $wsPass.Root -FixtureLabel 'android-r3' -Label 'an1-scope' -OutDir '.build/out-an1' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockPass.AdbRunner -InjectedFixtureRunner $mockPass.FixtureRunner -InjectedSleepBlock $mockPass.SleepBlock
+        $resPass = Invoke-AndroidLifecycleRun -RepoRoot $wsPass.Root -FixtureLabel 'android-r3' -Label 'an1-scope' -OutDir '.build/out-an1' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockPass.AdbRunner -InjectedFixtureRunner $mockPass.FixtureRunner -InjectedSleepBlock $mockPass.SleepBlock -InjectedUtcNowBlock $mockPass.UtcNowBlock
         Assert-Equal $resPass.ExitCode 0 "Clean AN1 run exits 0"
         Assert-Equal $resPass.Receipt['request_id_continuity'] 'not_observed_ui_only' "Receipt declares request_id continuity not observed in UI-only mode"
         Assert-Equal $resPass.Receipt['payload_continuity'] 'not_observed_ui_only' "Receipt declares payload continuity not observed in UI-only mode"
@@ -1508,7 +1774,7 @@ try {
     Invoke-Control 'android_an2_partial_seed_crash_recovery_and_hash_parity' {
         $ws = New-MockAndroidWorkspace -Name 'an2-crash' -DbConfig @{ fail_after_insert_seed_sql = $true }
         $mock = New-MockAndroidAppHarness -Workspace $ws
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an2-crash' -OutDir '.build/out-an2' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an2-crash' -OutDir '.build/out-an2' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
         Assert-Equal $res.ExitCode 1 "Partial seed read-back failure exits 1 ERROR"
         Assert-Equal $res.Receipt['cleanup']['fixture_cleanup_attempted'] $true "finally still attempted cleanup after failed seed read-back"
         Assert-Equal $res.Receipt['cleanup']['fixture_verified_absent'] $true "Partial seed row removed and verified absent in DB"
@@ -1529,7 +1795,7 @@ try {
             }
             return $r
         }.GetNewClosure()
-        $resHash = Invoke-AndroidLifecycleRun -RepoRoot $wsHash.Root -FixtureLabel 'android-r1' -Label 'an2-hash' -OutDir '.build/out-an2h' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockHash.AdbRunner -InjectedFixtureRunner $fakeBadGateClosure -InjectedSleepBlock $mockHash.SleepBlock
+        $resHash = Invoke-AndroidLifecycleRun -RepoRoot $wsHash.Root -FixtureLabel 'android-r1' -Label 'an2-hash' -OutDir '.build/out-an2h' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockHash.AdbRunner -InjectedFixtureRunner $fakeBadGateClosure -InjectedSleepBlock $mockHash.SleepBlock -InjectedUtcNowBlock $mockHash.UtcNowBlock
         Assert-True ($resHash.ExitCode -ne 0) "Mismatched session_sha12 across seed and offline gate must fail closed"
     }
 
@@ -1555,7 +1821,7 @@ try {
         # Case 1: Physical device (ro.kernel.qemu = 0)
         $wsPhys = New-MockAndroidWorkspace -Name 'an4-phys'
         $mockPhys = New-MockAndroidAppHarness -Workspace $wsPhys -Behavior @{ DeviceQemu = '0' }
-        $resPhys = Invoke-AndroidLifecycleRun -RepoRoot $wsPhys.Root -FixtureLabel 'android-r1' -Label 'an4-phys' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockPhys.AdbRunner -InjectedFixtureRunner $mockPhys.FixtureRunner -InjectedSleepBlock $mockPhys.SleepBlock
+        $resPhys = Invoke-AndroidLifecycleRun -RepoRoot $wsPhys.Root -FixtureLabel 'android-r1' -Label 'an4-phys' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockPhys.AdbRunner -InjectedFixtureRunner $mockPhys.FixtureRunner -InjectedSleepBlock $mockPhys.SleepBlock -InjectedUtcNowBlock $mockPhys.UtcNowBlock
         Assert-Equal $resPhys.ExitCode 1 "Non-emulator ro.kernel.qemu=0 exits 1"
         Assert-Equal $mockPhys.State.ReverseSetCalls 0 "Blocked before reverse changes"
         Assert-Equal $mockPhys.State.ClearCalls 0 "Blocked before pm clear"
@@ -1563,7 +1829,7 @@ try {
         # Case 2: Wrong AVD
         $wsAvd = New-MockAndroidWorkspace -Name 'an4-avd'
         $mockAvd = New-MockAndroidAppHarness -Workspace $wsAvd -Behavior @{ DeviceAvdName = 'other_avd_99' }
-        $resAvd = Invoke-AndroidLifecycleRun -RepoRoot $wsAvd.Root -FixtureLabel 'android-r1' -Label 'an4-avd' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockAvd.AdbRunner -InjectedFixtureRunner $mockAvd.FixtureRunner -InjectedSleepBlock $mockAvd.SleepBlock
+        $resAvd = Invoke-AndroidLifecycleRun -RepoRoot $wsAvd.Root -FixtureLabel 'android-r1' -Label 'an4-avd' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockAvd.AdbRunner -InjectedFixtureRunner $mockAvd.FixtureRunner -InjectedSleepBlock $mockAvd.SleepBlock -InjectedUtcNowBlock $mockAvd.UtcNowBlock
         Assert-Equal $resAvd.ExitCode 1 "Wrong AVD exits 1 before reverse/pm clear"
         Assert-Equal $mockAvd.State.ReverseSetCalls 0 "Wrong AVD blocked before reverse"
         Assert-Equal $mockAvd.State.ClearCalls 0 "Wrong AVD blocked before pm clear"
@@ -1571,7 +1837,7 @@ try {
         # Case 3: Wrong APK SHA-256
         $wsApk = New-MockAndroidWorkspace -Name 'an4-apk'
         $mockApk = New-MockAndroidAppHarness -Workspace $wsApk -Behavior @{ DeviceApkSha256 = ('f' * 64) }
-        $resApk = Invoke-AndroidLifecycleRun -RepoRoot $wsApk.Root -FixtureLabel 'android-r1' -Label 'an4-apk' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockApk.AdbRunner -InjectedFixtureRunner $mockApk.FixtureRunner -InjectedSleepBlock $mockApk.SleepBlock
+        $resApk = Invoke-AndroidLifecycleRun -RepoRoot $wsApk.Root -FixtureLabel 'android-r1' -Label 'an4-apk' -OutDir '.build/out-an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockApk.AdbRunner -InjectedFixtureRunner $mockApk.FixtureRunner -InjectedSleepBlock $mockApk.SleepBlock -InjectedUtcNowBlock $mockApk.UtcNowBlock
         Assert-Equal $resApk.ExitCode 1 "Wrong APK SHA-256 exits 1 before reverse/pm clear"
         Assert-Equal $mockApk.State.ReverseSetCalls 0 "Wrong APK blocked before reverse"
         Assert-Equal $mockApk.State.ClearCalls 0 "Wrong APK blocked before pm clear"
@@ -1594,7 +1860,7 @@ try {
         # Case A: Reverse initially ABSENT => restored to ABSENT after run (never left active)
         $wsAbs = New-MockAndroidWorkspace -Name 'an5-abs'
         $mockAbs = New-MockAndroidAppHarness -Workspace $wsAbs -Behavior @{ InitialReverseActive = $false }
-        $resAbs = Invoke-AndroidLifecycleRun -RepoRoot $wsAbs.Root -FixtureLabel 'android-r1' -Label 'an5-abs' -OutDir '.build/out-an5' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockAbs.AdbRunner -InjectedFixtureRunner $mockAbs.FixtureRunner -InjectedSleepBlock $mockAbs.SleepBlock
+        $resAbs = Invoke-AndroidLifecycleRun -RepoRoot $wsAbs.Root -FixtureLabel 'android-r1' -Label 'an5-abs' -OutDir '.build/out-an5' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockAbs.AdbRunner -InjectedFixtureRunner $mockAbs.FixtureRunner -InjectedSleepBlock $mockAbs.SleepBlock -InjectedUtcNowBlock $mockAbs.UtcNowBlock
         Assert-Equal $resAbs.ExitCode 0 "Initial-absent run PASS ($($resAbs.Receipt['case_error']))"
         Assert-True (-not $mockAbs.State.ReverseActive) "Reverse restored to initial ABSENT in finally"
         Assert-Equal $resAbs.Receipt['cleanup']['reverse_initial_present'] $false "Receipt notes reverse_initial_present=false"
@@ -1603,7 +1869,7 @@ try {
         # Case B: Conflicting reverse mapping on port 54321 rejected before any mutation
         $wsConf = New-MockAndroidWorkspace -Name 'an5-conf'
         $mockConf = New-MockAndroidAppHarness -Workspace $wsConf -Behavior @{ CustomReverseList = "UsbFfs tcp:54321 tcp:59999`n" }
-        $resConf = Invoke-AndroidLifecycleRun -RepoRoot $wsConf.Root -FixtureLabel 'android-r1' -Label 'an5-conf' -OutDir '.build/out-an5' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockConf.AdbRunner -InjectedFixtureRunner $mockConf.FixtureRunner -InjectedSleepBlock $mockConf.SleepBlock
+        $resConf = Invoke-AndroidLifecycleRun -RepoRoot $wsConf.Root -FixtureLabel 'android-r1' -Label 'an5-conf' -OutDir '.build/out-an5' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockConf.AdbRunner -InjectedFixtureRunner $mockConf.FixtureRunner -InjectedSleepBlock $mockConf.SleepBlock -InjectedUtcNowBlock $mockConf.UtcNowBlock
         Assert-Equal $resConf.ExitCode 1 "Conflicting tcp:54321 mapping exits 1"
         Assert-Equal $mockConf.State.ReverseSetCalls 0 "Did not overwrite conflicting reverse mapping"
         Assert-Equal $mockConf.State.ClearCalls 0 "Stopped before pm clear on reverse conflict"
@@ -1612,13 +1878,13 @@ try {
     Invoke-Control 'android_an6_checkin_swapped_order_and_clipped_row' {
         $wsSwap = New-MockAndroidWorkspace -Name 'an6-swap'
         $mockSwap = New-MockAndroidAppHarness -Workspace $wsSwap -Behavior @{ SwappedPlayerOrder = $true }
-        $resSwap = Invoke-AndroidLifecycleRun -RepoRoot $wsSwap.Root -FixtureLabel 'android-r1' -Label 'an6-swap' -OutDir '.build/out-an6' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockSwap.AdbRunner -InjectedFixtureRunner $mockSwap.FixtureRunner -InjectedSleepBlock $mockSwap.SleepBlock
+        $resSwap = Invoke-AndroidLifecycleRun -RepoRoot $wsSwap.Root -FixtureLabel 'android-r1' -Label 'an6-swap' -OutDir '.build/out-an6' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockSwap.AdbRunner -InjectedFixtureRunner $mockSwap.FixtureRunner -InjectedSleepBlock $mockSwap.SleepBlock -InjectedUtcNowBlock $mockSwap.UtcNowBlock
         Assert-Equal $resSwap.ExitCode 0 "Swapped Guest->Member player order PASS ($($resSwap.Receipt['case_error']))"
         Assert-True ($mockSwap.State.MemberPresent -and $mockSwap.State.GuestPresent) "Both swapped players checked in"
 
         $wsClip = New-MockAndroidWorkspace -Name 'an6-clip'
         $mockClip = New-MockAndroidAppHarness -Workspace $wsClip -Behavior @{ ClippedSecondRow = $true }
-        $resClip = Invoke-AndroidLifecycleRun -RepoRoot $wsClip.Root -FixtureLabel 'android-r1' -Label 'an6-clip' -OutDir '.build/out-an6' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockClip.AdbRunner -InjectedFixtureRunner $mockClip.FixtureRunner -InjectedSleepBlock $mockClip.SleepBlock
+        $resClip = Invoke-AndroidLifecycleRun -RepoRoot $wsClip.Root -FixtureLabel 'android-r1' -Label 'an6-clip' -OutDir '.build/out-an6' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockClip.AdbRunner -InjectedFixtureRunner $mockClip.FixtureRunner -InjectedSleepBlock $mockClip.SleepBlock -InjectedUtcNowBlock $mockClip.UtcNowBlock
         Assert-Equal $resClip.ExitCode 0 "Clipped second row scrolled cleanly into view and checked in ($($resClip.Receipt['case_error']))"
         Assert-True ($mockClip.State.MemberPresent -and $mockClip.State.GuestPresent) "Both players checked in after scroll"
     }
@@ -1626,7 +1892,7 @@ try {
     Invoke-Control 'android_an7_late_offline_fake_success_with_merged_summary' {
         $ws = New-MockAndroidWorkspace -Name 'an7-late-ok'
         $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ LateOfflineFakeSuccess = $true; MergedSummaryHeading = $true }
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an7-late' -OutDir '.build/out-an7' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an7-late' -OutDir '.build/out-an7' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
         Assert-Equal $res.ExitCode 2 "Late offline fake success after initial error fails with exit 2"
         Assert-Equal $res.Receipt['case_error'] 'OFFLINE_FAKE_SUCCESS' "Detected OFFLINE_FAKE_SUCCESS across observation window"
         Assert-Equal $res.Receipt['steps']['step_d']['attempted'] $false "Stopped before online retry"
@@ -1658,8 +1924,8 @@ try {
     Invoke-Control 'android_an9_private_dump_path_and_cleanup_verification_error' {
         $ws = New-MockAndroidWorkspace -Name 'an9-dump'
         $mock = New-MockAndroidAppHarness -Workspace $ws -Behavior @{ FailDumpCleanup = $true }
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an9-dump' -OutDir '.build/out-an9' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
-        Assert-True ($mock.State.DumpedPaths.Count -ge 1) "At least one UI dump occurred"
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an9-dump' -OutDir '.build/out-an9' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
+        Assert-True ($mock.State.DumpedPaths.Count -ge 1) "At least one UI dump occurred (verdict=$($res.Receipt['verdict']), case_error=$($res.Receipt['case_error']))"
         foreach ($dp in $mock.State.DumpedPaths) {
             Assert-True ($dp.StartsWith('/data/local/tmp/bh07_ui_dump_')) "Dump path is private per-run /data/local/tmp path ($dp)"
             Assert-True (-not $dp.StartsWith('/sdcard/')) "Dump path never uses /sdcard ($dp)"
@@ -1670,9 +1936,10 @@ try {
         # Clean run scrubs raw UUIDs from ownership file after verified cleanup
         $wsClean = New-MockAndroidWorkspace -Name 'an9-scrub'
         $mockClean = New-MockAndroidAppHarness -Workspace $wsClean
-        $resClean = Invoke-AndroidLifecycleRun -RepoRoot $wsClean.Root -FixtureLabel 'android-r1' -Label 'an9-scrub' -OutDir '.build/out-an9' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockClean.AdbRunner -InjectedFixtureRunner $mockClean.FixtureRunner -InjectedSleepBlock $mockClean.SleepBlock
+        $resClean = Invoke-AndroidLifecycleRun -RepoRoot $wsClean.Root -FixtureLabel 'android-r1' -Label 'an9-scrub' -OutDir '.build/out-an9' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockClean.AdbRunner -InjectedFixtureRunner $mockClean.FixtureRunner -InjectedSleepBlock $mockClean.SleepBlock -InjectedUtcNowBlock $mockClean.UtcNowBlock
         Assert-Equal $resClean.ExitCode 0 "Clean AN9 run PASS"
-        $ownFile = Join-Path $wsClean.Root '.build\bh07-android-lifecycle\android-r1-ownership.json'
+        $ownFile = Join-Path $wsClean.Root '.build\bh07-android-lifecycle\private\android-r1-ownership.json'
+        Assert-True (Test-Path -LiteralPath $ownFile -PathType Leaf) "Ownership receipt lives inside private/ subdirectory"
         $ownRaw = [System.IO.File]::ReadAllText($ownFile, [System.Text.UTF8Encoding]::new($false))
         Assert-True (-not ($ownRaw -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) "Ownership receipt has raw UUIDs scrubbed after verified cleanup"
     }
@@ -1693,7 +1960,7 @@ try {
     Invoke-Control 'android_an11_collection_error_at_gate_exits_1_vs_oracle_exits_2' {
         $ws = New-MockAndroidWorkspace -Name 'an11-col' -DbConfig @{ fail_sql_once_at_offline = $true }
         $mock = New-MockAndroidAppHarness -Workspace $ws
-        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an11-col' -OutDir '.build/out-an11' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'an11-col' -OutDir '.build/out-an11' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mock.AdbRunner -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
         Assert-Equal $res.ExitCode 1 "SQL connection drop during offline gate exits 1 (collection error), not 2"
         Assert-Equal $res.Receipt['verdict'] 'ERROR' "Verdict ERROR on collection failure"
         Assert-Equal $res.Receipt['case_error'] 'FIXTURE_COLLECTION_ERROR' "Exact FIXTURE_COLLECTION_ERROR code"
@@ -1710,8 +1977,414 @@ try {
         # Case-sensitive Flutter UI dialog variant ('Đăng xuất' tile vs 'Đăng Xuất' button, merged summary heading)
         $wsVar = New-MockAndroidWorkspace -Name 'an12-var'
         $mockVar = New-MockAndroidAppHarness -Workspace $wsVar -Behavior @{ MergedSummaryHeading = $true }
-        $resVar = Invoke-AndroidLifecycleRun -RepoRoot $wsVar.Root -FixtureLabel 'android-r1' -Label 'an12-var' -OutDir '.build/out-an12' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockVar.AdbRunner -InjectedFixtureRunner $mockVar.FixtureRunner -InjectedSleepBlock $mockVar.SleepBlock
+        $resVar = Invoke-AndroidLifecycleRun -RepoRoot $wsVar.Root -FixtureLabel 'android-r1' -Label 'an12-var' -OutDir '.build/out-an12' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockVar.AdbRunner -InjectedFixtureRunner $mockVar.FixtureRunner -InjectedSleepBlock $mockVar.SleepBlock -InjectedUtcNowBlock $mockVar.UtcNowBlock
         Assert-Equal $resVar.ExitCode 0 "Merged summary heading and case-sensitive logout variants PASS ($($resVar.Receipt['case_error']))"
+    }
+
+    Invoke-Control 'android_r2_an1_distinct_audit_keys_orphan_ops_and_post_logout_gate' {
+        # Counterexample: total_session_audits=3, matched_session_op_audit_pairs=3, total_session_operations=3,
+        # yet distinct mapped audit keys=2 and 1 orphan finalize_session_charges op!
+        $wsDup = New-MockAndroidWorkspace -Name 'r2-an1-dup' -DbConfig @{ duplicate_start_audit_with_orphan_finalize = $true }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsDup -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an1-dup"
+        $compDup = Invoke-FixtureWithMockDocker -Workspace $wsDup -Action 'completed' -FixtureLabel 'android-r1' -MockDbStage 'completed'
+        Assert-Equal $compDup.ExitCode 2 "Completed gate rejects 3/3/3 totals with only 2 distinct mapped audit keys and 1 orphan op"
+
+        # Late extra complete_session appearing after step d (during reopen/logout) caught by post-logout gate before cleanup
+        $wsLate = New-MockAndroidWorkspace -Name 'r2-an1-post' -DbConfig @{ extra_complete_on_post_logout = $true }
+        $mockLate = New-MockAndroidAppHarness -Workspace $wsLate
+        $resLate = Invoke-AndroidLifecycleRun -RepoRoot $wsLate.Root -FixtureLabel 'android-r2' -Label 'r2-an1-post' -OutDir '.build/out-r2an1' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockLate.AdbRunner -InjectedFixtureRunner $mockLate.FixtureRunner -InjectedSleepBlock $mockLate.SleepBlock -InjectedUtcNowBlock $mockLate.UtcNowBlock
+        Assert-Equal $resLate.ExitCode 2 "Late completion pair after step d caught by post-logout gate before cleanup"
+        Assert-Equal $resLate.Receipt['case_error'] 'GATE_NONZERO_EXIT' "Post-logout gate reports GATE_NONZERO_EXIT"
+        Assert-Equal $resLate.Receipt['cleanup']['fixture_verified_absent'] $true "Cleanup still removed fixture after post-logout gate fail"
+    }
+
+    Invoke-Control 'android_r2_an2_real_kill_after_commit_lock_release_and_atomic_replace' {
+        $fxSrc = [System.IO.File]::ReadAllText($fixtureScriptPath, [System.Text.UTF8Encoding]::new($false))
+        Assert-True (-not $fxSrc.Contains('O_TRUNC')) "Ownership journal updates must use atomic temp+os.replace, never O_TRUNC"
+
+        # Real child process kill ($proc.Kill($true)) AFTER mock_docker INSERT COMMIT while holding lock
+        $wsKill = New-MockAndroidWorkspace -Name 'r2-an2-kill' -DbConfig @{ sleep_after_insert_commit_ms = 5000 }
+        $mockKill = New-MockAndroidAppHarness -Workspace $wsKill
+        $prevPath = $env:PATH
+        $prevMockState = $env:BH07_MOCK_DOCKER_STATE
+        $prevMockStage = $env:BH07_MOCK_DB_STAGE
+        $resKill = $null
+        try {
+            $env:PATH = "$($wsKill.BinDir);$prevPath"
+            $env:BH07_MOCK_DOCKER_STATE = $wsKill.StatePath
+            $env:BH07_MOCK_DB_STAGE = 'offline'
+            $resKill = Invoke-AndroidLifecycleRun -RepoRoot $wsKill.Root -FixtureLabel 'android-r1' -Label 'r2-an2-kill' -OutDir '.build/out-r2an2' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 1 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockKill.AdbRunner -InjectedSleepBlock $mockKill.SleepBlock -InjectedUtcNowBlock $mockKill.UtcNowBlock
+        } finally {
+            $env:PATH = $prevPath
+            $env:BH07_MOCK_DOCKER_STATE = $prevMockState
+            $env:BH07_MOCK_DB_STAGE = $prevMockStage
+        }
+        Assert-Equal $resKill.ExitCode 1 "Timed-out/killed seed exits 1 ERROR"
+        Assert-Equal $resKill.Receipt['case_error'] 'SEED_TIMEOUT' "Exact SEED_TIMEOUT after real process kill"
+        Assert-Equal $resKill.Receipt['cleanup']['fixture_cleanup_attempted'] $true "Cleanup attempted after real seed kill"
+        Assert-Equal $resKill.Receipt['cleanup']['fixture_verified_absent'] $true "Cleanup acquired auto-released OS lock and verified committed row absent"
+        $dbKillAfter = [System.IO.File]::ReadAllText($wsKill.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal $dbKillAfter['deleted'] $true "Committed session deleted after real process kill"
+    }
+
+    Invoke-Control 'android_r2_an3_for_update_lock_before_marker_and_single_tx_capture' {
+        # Marker flipped concurrently right before FOR UPDATE => must abort transaction WITHOUT deleting audit_events or operation_requests
+        $wsFlip = New-MockAndroidWorkspace -Name 'r2-an3-flip' -DbConfig @{ flip_marker_before_for_update = $true }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsFlip -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an3-flip"
+        $clnFlip = Invoke-FixtureWithMockDocker -Workspace $wsFlip -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal $clnFlip.ExitCode 1 "Cleanup aborts exit 1 when marker flips before FOR UPDATE"
+        $stFlip = [System.IO.File]::ReadAllText($wsFlip.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal $stFlip['deleted'] $false "Unowned/flipped row transaction aborted without deleting"
+        Assert-True ((@($stFlip['audit_events'])).Count -gt 0) "audit_events preserved when marker check fails under FOR UPDATE"
+        Assert-True ((@($stFlip['operation_requests'])).Count -gt 0) "operation_requests preserved when marker check fails under FOR UPDATE"
+
+        # Owned session vanishes before FOR UPDATE => must fail explicitly rather than deleting orphaned audits/ops blindly
+        $wsVanish = New-MockAndroidWorkspace -Name 'r2-an3-vanish' -DbConfig @{ vanish_session_before_for_update = $true }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsVanish -Action 'seed' -FixtureLabel 'android-r2').ExitCode 0 "Seed r2-an3-vanish"
+        $clnVanish = Invoke-FixtureWithMockDocker -Workspace $wsVanish -Action 'cleanup' -FixtureLabel 'android-r2'
+        Assert-Equal $clnVanish.ExitCode 1 "Cleanup aborts exit 1 if owned session vanishes before FOR UPDATE"
+        $stVanish = [System.IO.File]::ReadAllText($wsVanish.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal $stVanish['deleted'] $false "Vanished row aborts cleanup transaction safely"
+    }
+
+    Invoke-Control 'android_r2_an4_avd_manifest_endpoint_and_kong_stack_guards' {
+        # 1. Empty or unapproved ExpectedAvdName rejected before reverse/pm clear
+        $wsEmptyAvd = New-MockAndroidWorkspace -Name 'r2-an4-empty-avd'
+        $mockEmptyAvd = New-MockAndroidAppHarness -Workspace $wsEmptyAvd
+        $resEmptyAvd = Invoke-AndroidLifecycleRun -RepoRoot $wsEmptyAvd.Root -FixtureLabel 'android-r1' -Label 'r2-empty-avd' -OutDir '.build/out-r2an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -ExpectedAvdName '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockEmptyAvd.AdbRunner -InjectedFixtureRunner $mockEmptyAvd.FixtureRunner -InjectedSleepBlock $mockEmptyAvd.SleepBlock -InjectedUtcNowBlock $mockEmptyAvd.UtcNowBlock
+        Assert-Equal $resEmptyAvd.ExitCode 1 "Empty ExpectedAvdName rejected exit 1"
+        Assert-Equal $mockEmptyAvd.State.ReverseSetCalls 0 "Empty AVD blocked before reverse"
+
+        # 2. APK SHA matches host file, flutter-local.json valid, but manifest supabase_url points elsewhere
+        $wsBadMan = New-MockAndroidWorkspace -Name 'r2-an4-bad-manifest' -DbConfig @{ manifest_supabase_url = 'https://prod.example.invalid' }
+        $mockBadMan = New-MockAndroidAppHarness -Workspace $wsBadMan
+        $resBadMan = Invoke-AndroidLifecycleRun -RepoRoot $wsBadMan.Root -FixtureLabel 'android-r1' -Label 'r2-bad-man' -OutDir '.build/out-r2an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockBadMan.AdbRunner -InjectedFixtureRunner $mockBadMan.FixtureRunner -InjectedSleepBlock $mockBadMan.SleepBlock -InjectedUtcNowBlock $mockBadMan.UtcNowBlock
+        Assert-Equal $resBadMan.ExitCode 1 "Mismatched APK build manifest URL rejected exit 1"
+        Assert-Equal $mockBadMan.State.ReverseSetCalls 0 "Mismatched manifest blocked before reverse"
+        Assert-Equal $mockBadMan.State.ClearCalls 0 "Mismatched manifest blocked before pm clear"
+
+        # 3. Missing APK build manifest rejected
+        $wsNoMan = New-MockAndroidWorkspace -Name 'r2-an4-no-manifest' -DbConfig @{ skip_apk_manifest = $true }
+        $mockNoMan = New-MockAndroidAppHarness -Workspace $wsNoMan
+        $resNoMan = Invoke-AndroidLifecycleRun -RepoRoot $wsNoMan.Root -FixtureLabel 'android-r1' -Label 'r2-no-man' -OutDir '.build/out-r2an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockNoMan.AdbRunner -InjectedFixtureRunner $mockNoMan.FixtureRunner -InjectedSleepBlock $mockNoMan.SleepBlock -InjectedUtcNowBlock $mockNoMan.UtcNowBlock
+        Assert-Equal $resNoMan.ExitCode 1 "Missing APK build manifest rejected exit 1"
+
+        # 4. Kong wrong port / different network / rest wrong DB target rejected before reverse/pm clear/SQL
+        $wsKong = New-MockAndroidWorkspace -Name 'r2-an4-kong' -DbConfig @{ kong_port = '54399' }
+        $mockKong = New-MockAndroidAppHarness -Workspace $wsKong
+        $resKong = Invoke-AndroidLifecycleRun -RepoRoot $wsKong.Root -FixtureLabel 'android-r1' -Label 'r2-kong' -OutDir '.build/out-r2an4' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockKong.AdbRunner -InjectedFixtureRunner $mockKong.FixtureRunner -InjectedSleepBlock $mockKong.SleepBlock -InjectedUtcNowBlock $mockKong.UtcNowBlock
+        Assert-Equal $resKong.ExitCode 1 "Kong port mismatch rejected exit 1 before reverse/pm clear"
+        Assert-Equal $mockKong.State.ReverseSetCalls 0 "Kong mismatch blocked before reverse"
+        Assert-Equal $mockKong.State.ClearCalls 0 "Kong mismatch blocked before pm clear"
+        $kongState = [System.IO.File]::ReadAllText($wsKong.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal (@($kongState['sql_calls']).Count) 0 "Zero SQL calls on Kong mismatch"
+
+        $wsNet = New-MockAndroidWorkspace -Name 'r2-an4-net' -DbConfig @{ kong_network_id = 'foreign-net-999' }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsNet -Action 'seed' -FixtureLabel 'android-r1').ExitCode 1 "Kong on different Docker network rejected exit 1"
+
+        # 5. Clean fixture uses pinned 64-hex container ID in docker exec (not mutable name)
+        $wsCid = New-MockAndroidWorkspace -Name 'r2-an4-cid'
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsCid -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed with pinned container ID"
+        $cidState = [System.IO.File]::ReadAllText($wsCid.StatePath) | ConvertFrom-Json -AsHashtable
+        $execCmds = @($cidState['docker_commands'] | Where-Object { $_ -like '*exec*' })
+        Assert-True ($execCmds.Count -ge 1) "Docker exec commands recorded"
+        $expectedCid = [string]$cidState['docker_container_id']
+        foreach ($ec in $execCmds) {
+            Assert-True ($ec.Contains($expectedCid)) "docker exec pins immutable 64-hex container ID ($ec)"
+        }
+    }
+
+    Invoke-Control 'android_r2_an5_cross_process_reverse_lock_and_pre_remove_conflict' {
+        # 1. Cross-process serial/port lock blocks concurrent runner before reverse snapshot or seed
+        $wsLock = New-MockAndroidWorkspace -Name 'r2-an5-lock'
+        $mockLock = New-MockAndroidAppHarness -Workspace $wsLock
+        $lockDir = Join-Path $wsLock.Root '.build\bh07-android-lifecycle'
+        New-Item -ItemType Directory -Force -Path $lockDir | Out-Null
+        $lockPath = Join-Path $lockDir 'emulator-5554-tcp54321.lock'
+        $fsLock = [System.IO.FileStream]::new($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $resLock = Invoke-AndroidLifecycleRun -RepoRoot $wsLock.Root -FixtureLabel 'android-r2' -Label 'r2-an5-lock' -OutDir '.build/out-r2an5' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockLock.AdbRunner -InjectedFixtureRunner $mockLock.FixtureRunner -InjectedSleepBlock $mockLock.SleepBlock -InjectedUtcNowBlock $mockLock.UtcNowBlock
+            Assert-Equal $resLock.ExitCode 1 "Held serial/port lock blocks second runner exit 1"
+            Assert-Equal $resLock.Receipt['case_error'] 'REVERSE_PORT_LOCKED' "Exact REVERSE_PORT_LOCKED error"
+            Assert-Equal $mockLock.State.ClearCalls 0 "Blocked before pm clear"
+        } finally {
+            $fsLock.Dispose()
+        }
+
+        # 2. Target conflict appearing right before Remove-AndroidReverse54321 refuses --remove
+        $wsPre = New-MockAndroidWorkspace -Name 'r2-an5-preremove'
+        $mockPre = New-MockAndroidAppHarness -Workspace $wsPre -Behavior @{ ConflictBeforeRemove = $true }
+        $resPre = Invoke-AndroidLifecycleRun -RepoRoot $wsPre.Root -FixtureLabel 'android-r1' -Label 'r2-an5-pre' -OutDir '.build/out-r2an5p' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockPre.AdbRunner -InjectedFixtureRunner $mockPre.FixtureRunner -InjectedSleepBlock $mockPre.SleepBlock -InjectedUtcNowBlock $mockPre.UtcNowBlock
+        Assert-Equal $resPre.ExitCode 1 "Conflict right before reverse --remove aborts with REVERSE_CONFLICT"
+        Assert-Equal $resPre.Receipt['case_error'] 'REVERSE_CONFLICT' "Exact REVERSE_CONFLICT code"
+        Assert-Equal $mockPre.State.ReverseRemoveCalls 0 "Refused --remove when tcp:54321 target conflicted"
+    }
+
+    Invoke-Control 'android_r2_an6_row_proof_missing_peer_and_clipped_26px_stub' {
+        # 1. Missing peer label with peer button visible must fail closed, never tap peer button for Member A
+        $wsMiss = New-MockAndroidWorkspace -Name 'r2-an6-miss'
+        $mockMiss = New-MockAndroidAppHarness -Workspace $wsMiss -Behavior @{ MissingPeerLabelWithButton = $true }
+        $resMiss = Invoke-AndroidLifecycleRun -RepoRoot $wsMiss.Root -FixtureLabel 'android-r1' -Label 'r2-an6-miss' -OutDir '.build/out-r2an6' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 500 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockMiss.AdbRunner -InjectedFixtureRunner $mockMiss.FixtureRunner -InjectedSleepBlock $mockMiss.SleepBlock -InjectedUtcNowBlock $mockMiss.UtcNowBlock
+        Assert-Equal $resMiss.ExitCode 2 "Missing peer label with exposed peer button fails closed (exit 2, verdict=$($resMiss.Receipt['verdict']), case_error=$($resMiss.Receipt['case_error']))"
+        Assert-True (-not $mockMiss.State.GuestPresent) "Never tapped unlabeled peer button while checking Member A"
+
+        # 2. Clipped 26px button stub must be rejected (>=48px required), scrolled into full view, and checked in cleanly
+        $wsStub = New-MockAndroidWorkspace -Name 'r2-an6-stub'
+        $mockStub = New-MockAndroidAppHarness -Workspace $wsStub -Behavior @{ ClippedButtonStub26px = $true }
+        $resStub = Invoke-AndroidLifecycleRun -RepoRoot $wsStub.Root -FixtureLabel 'android-r1' -Label 'r2-an6-stub' -OutDir '.build/out-r2an6s' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockStub.AdbRunner -InjectedFixtureRunner $mockStub.FixtureRunner -InjectedSleepBlock $mockStub.SleepBlock -InjectedUtcNowBlock $mockStub.UtcNowBlock
+        Assert-Equal $resStub.ExitCode 0 "Scrolled past 26px clipped stub and completed check-in cleanly ($($resStub.Receipt['case_error']))"
+        Assert-True ($mockStub.State.ScrolledRows) "Confirmed scroll occurred instead of tapping 26px clipped stub"
+        Assert-True ($mockStub.State.MemberPresent -and $mockStub.State.GuestPresent) "Both players checked in after scrolling full row"
+    }
+
+    Invoke-Control 'android_r2_an7_async_gate_sampling_duration_gaps_and_transient_during_gate' {
+        # Fake success appears and disappears strictly DURING async offline DB gate execution
+        $wsGate = New-MockAndroidWorkspace -Name 'r2-an7-gate' -DbConfig @{ offline_gate_sleep_ms = 600 }
+        $mockGate = New-MockAndroidAppHarness -Workspace $wsGate -Behavior @{ FakeSuccessOnlyDuringOfflineGate = $true }
+        $prevPath = $env:PATH
+        $prevMockState = $env:BH07_MOCK_DOCKER_STATE
+        $prevMockStage = $env:BH07_MOCK_DB_STAGE
+        $resGate = $null
+        try {
+            $env:PATH = "$($wsGate.BinDir);$prevPath"
+            $env:BH07_MOCK_DOCKER_STATE = $wsGate.StatePath
+            $env:BH07_MOCK_DB_STAGE = 'offline'
+            $resGate = Invoke-AndroidLifecycleRun -RepoRoot $wsGate.Root -FixtureLabel 'android-r1' -Label 'r2-an7-gate' -OutDir '.build/out-r2an7' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 5000 -OfflineObserveWindowMs 400 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockGate.AdbRunner
+        } finally {
+            $env:PATH = $prevPath
+            $env:BH07_MOCK_DOCKER_STATE = $prevMockState
+            $env:BH07_MOCK_DB_STAGE = $prevMockStage
+        }
+        Assert-Equal $resGate.ExitCode 2 "Transient fake success during async DB gate caught with exit 2"
+        Assert-Equal $resGate.Receipt['case_error'] 'OFFLINE_FAKE_SUCCESS' "Caught OFFLINE_FAKE_SUCCESS during DB gate"
+        Assert-Equal $resGate.Receipt['steps']['step_d']['attempted'] $false "Stopped before online retry"
+
+        # Clean run with async gate records full duration, sample counts, and max gap
+        $wsTel = New-MockAndroidWorkspace -Name 'r2-an7-tel' -DbConfig @{ offline_gate_sleep_ms = 400 }
+        $mockTel = New-MockAndroidAppHarness -Workspace $wsTel
+        $prevPath2 = $env:PATH; $prevMockState2 = $env:BH07_MOCK_DOCKER_STATE; $prevMockStage2 = $env:BH07_MOCK_DB_STAGE
+        $resTel = $null
+        try {
+            $env:PATH = "$($wsTel.BinDir);$prevPath2"
+            $env:BH07_MOCK_DOCKER_STATE = $wsTel.StatePath
+            $env:BH07_MOCK_DB_STAGE = 'auto'
+            $resTel = Invoke-AndroidLifecycleRun -RepoRoot $wsTel.Root -FixtureLabel 'android-r2' -Label 'r2-an7-tel' -OutDir '.build/out-r2an7t' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 5000 -OfflineObserveWindowMs 500 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockTel.AdbRunner
+        } finally {
+            $env:PATH = $prevPath2; $env:BH07_MOCK_DOCKER_STATE = $prevMockState2; $env:BH07_MOCK_DB_STAGE = $prevMockStage2
+        }
+        Assert-Equal $resTel.ExitCode 0 "Clean async-gate telemetry run exits 0 ($($resTel.Receipt['case_error']))"
+        $obs = $resTel.Receipt['offline_observation']
+        Assert-True ($null -ne $obs) "Receipt includes offline_observation telemetry"
+        Assert-True ($obs['observed_duration_ms'] -ge 500) "Enforced full observation duration >= 500ms"
+        Assert-True ($obs['during_gate_samples'] -ge 1) "Continued UI sampling during DB gate ($($obs['during_gate_samples']))"
+        Assert-True ($obs['max_gap_ms'] -ge 0) "Recorded max_gap_ms ($($obs['max_gap_ms']))"
+    }
+
+    Invoke-Control 'android_r2_an8_shared_deadline_for_tap_wait_and_post_scroll_match' {
+        # 1. Expired DeadlineUtc passed to Invoke-AndroidTapNode rejects BEFORE calling adb input tap
+        $tapCalls = 0
+        $tapErr = ''
+        $btnNode = (Parse-AndroidUiXml -XmlText (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[10,10][110,70]')))).Nodes[0]
+        try {
+            Invoke-AndroidTapNode -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -Node $btnNode -DeadlineUtc ([datetime]::UtcNow.AddMilliseconds(-5)) -TargetTag 'late_tap' -InjectedAdbRunner ({
+                param($fa, $t, $tag)
+                $script:tapCalls++
+                return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            })
+        } catch {
+            $tapErr = Get-AndroidUiErrorCode -Exception $_.Exception
+        }
+        Assert-Equal $tapErr 'UI_WAIT_TIMEOUT' "Expired deadline rejects tap with UI_WAIT_TIMEOUT"
+        Assert-Equal $tapCalls 0 "Zero adb tap side effects executed after expired deadline"
+
+        # 2. Wait-AndroidUiCondition with 20ms DeadlineUtc must NOT inflate to 100ms
+        $waitStart = [datetime]::UtcNow
+        $waitTimeouts = [System.Collections.Generic.List[int]]::new()
+        $waitCode = ''
+        try {
+            $null = Wait-AndroidUiCondition -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -DeadlineUtc ($waitStart.AddMilliseconds(25)) -PollIntervalMs 50 -WaitTag 'tight_wait' -InjectedAdbRunner ({
+                param($fa, $t, $tag)
+                [void]$waitTimeouts.Add($t)
+                return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'WAIT' -Bounds '[0,0][100,100]'))); StdErr = '' }
+            }.GetNewClosure()) -Condition ({ param($t) $false })
+        } catch {
+            $waitCode = Get-AndroidUiErrorCode -Exception $_.Exception
+        }
+        Assert-Equal $waitCode 'UI_WAIT_TIMEOUT' "Shared DeadlineUtc in Wait-AndroidUiCondition times out"
+        Assert-True ($waitTimeouts.Count -ge 1 -and $waitTimeouts[0] -le 30) "Wait did not inflate remaining deadline to 100ms (saw $($waitTimeouts[0])ms)"
+
+        # 3. Find-AndroidUiNodeWithScroll rejects match if deadline expired right after dump/parse
+        $scrollCode = ''
+        $scrollStart = [datetime]::UtcNow
+        try {
+            $null = Find-AndroidUiNodeWithScroll -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -ExactContentDesc 'TARGET' -DeadlineUtc ($scrollStart.AddMilliseconds(40)) -TargetTag 'late_scroll' -InjectedAdbRunner ({
+                param($fa, $t, $tag)
+                if ($fa[2] -ceq 'shell') {
+                    Start-Sleep -Milliseconds 50
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; StdOut = (New-UiXml -Nodes @((New-UiNodeXml -ContentDesc 'TARGET' -Bounds '[0,0][100,100]'))); StdErr = '' }
+            })
+        } catch {
+            $scrollCode = Get-AndroidUiErrorCode -Exception $_.Exception
+        }
+        Assert-Equal $scrollCode 'UI_WAIT_TIMEOUT' "Find-AndroidUiNodeWithScroll rejects match arriving past shared deadline"
+    }
+
+    Invoke-Control 'android_r2_an9_windows_acl_verified_private_journal_storage' {
+        $fxSrc = [System.IO.File]::ReadAllText($fixtureScriptPath, [System.Text.UTF8Encoding]::new($false))
+        Assert-True (-not [regex]::IsMatch($fxSrc, 'def _set_private_mode[\s\S]{0,120}pass')) "No ignored OSError pass in private mode setup"
+
+        $wsAcl = New-MockAndroidWorkspace -Name 'r2-an9-acl'
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsAcl -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an9-acl"
+        $privDir = Join-Path $wsAcl.Root '.build\bh07-android-lifecycle\private'
+        $ownPath = Join-Path $privDir 'android-r1-ownership.json'
+        Assert-True (Test-Path -LiteralPath $privDir -PathType Container) "Private ACL directory exists"
+        Assert-True (Test-Path -LiteralPath $ownPath -PathType Leaf) "Ownership journal lives inside private/ directory"
+
+        if ($IsWindows) {
+            $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            foreach ($targetPath in @($privDir, $ownPath)) {
+                $acl = Get-Acl -LiteralPath $targetPath
+                Assert-True $acl.AreAccessRulesProtected "DACL inheritance is protected (disabled) on $targetPath"
+                $rules = @($acl.Access)
+                Assert-True ($rules.Count -ge 1) "At least one explicit owner ACE on $targetPath"
+                foreach ($rule in $rules) {
+                    $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                    Assert-Equal $sid $currentSid "Only current user SID allowed on $targetPath (found $sid)"
+                }
+            }
+        }
+    }
+
+    Invoke-Control 'android_r2_an11_malformed_or_bad_type_gate_json_exits_1' {
+        # 1. Fixture receiving {} from SQL exits 1 (CollectionError), NOT 2
+        $wsEmpty = New-MockAndroidWorkspace -Name 'r2-an11-empty' -DbConfig @{ gate_override_json = '{}' }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsEmpty -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an11-empty"
+        $resEmpty = Invoke-FixtureWithMockDocker -Workspace $wsEmpty -Action 'offline' -FixtureLabel 'android-r1' -MockDbStage 'offline'
+        Assert-Equal $resEmpty.ExitCode 1 "Empty SQL gate JSON {} exits 1 (collection schema error), not 2"
+
+        # 2. Fixture receiving string instead of int exits 1, NOT 2
+        $badTypeJson = '{"lifecycle":"in_progress","version":"2","billing_input_version":3,"players_present":"2","revision_count":1,"charge_count":2,"charge_total":200000,"completed_audits":0,"complete_operations":0,"owner_request_matched_pairs":0,"total_session_audits":2,"matched_session_op_audit_pairs":2,"total_session_operations":2,"distinct_mapped_audit_keys":2,"orphan_session_operations":0,"unmapped_session_audits":0,"charges":[100000,100000],"payments":0,"billing_current":true}'
+        $wsType = New-MockAndroidWorkspace -Name 'r2-an11-type' -DbConfig @{ gate_override_json = $badTypeJson }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsType -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an11-type"
+        $resType = Invoke-FixtureWithMockDocker -Workspace $wsType -Action 'offline' -FixtureLabel 'android-r1' -MockDbStage 'offline'
+        Assert-Equal $resType.ExitCode 1 "String-typed gate counters exit 1 (collection schema error), not 2"
+
+        # 3. Runner Test-AndroidGateOutcome classifies {} and wrong-type stdout (even with exit 0) as ERROR (not FAIL)
+        $evEmpty = Test-AndroidGateOutcome -ExpectedAction 'offline' -ExpectedFixtureLabel 'android-r1' -ProcResult ([pscustomobject]@{ ExitCode = 0; StdOut = '{}'; StdErr = ''; TimedOut = $false })
+        Assert-Equal $evEmpty.category 'ERROR' "Test-AndroidGateOutcome classifies {} as ERROR"
+        Assert-Equal $evEmpty.gate_error 'GATE_OUTPUT_INVALID' "Test-AndroidGateOutcome returns GATE_OUTPUT_INVALID for {}"
+
+        $badRunnerOut = '{"status":"PASS","label":"android-r1","stage":"offline","db_gate":"PASS","run_id":"arun-1","session_sha12":"0123456789ab","lifecycle":"in_progress","version":2,"billing_input_version":3,"players_present":"2","revision_count":1,"charge_count":2,"charge_total":200000,"completed_audits":0,"complete_operations":0,"owner_request_matched_pairs":0,"total_session_audits":2,"matched_session_op_audit_pairs":2,"total_session_operations":2,"distinct_mapped_audit_keys":2,"orphan_session_operations":0,"unmapped_session_audits":0,"charges":[100000,100000],"payments":0,"billing_current":true}'
+        $evType = Test-AndroidGateOutcome -ExpectedAction 'offline' -ExpectedFixtureLabel 'android-r1' -ExpectedSessionSha12 '0123456789ab' -ExpectedRunId 'arun-1' -ProcResult ([pscustomobject]@{ ExitCode = 0; StdOut = $badRunnerOut; StdErr = ''; TimedOut = $false })
+        Assert-Equal $evType.category 'ERROR' "Test-AndroidGateOutcome classifies string players_present as ERROR"
+        Assert-Equal $evType.gate_error 'GATE_OUTPUT_INVALID' "Test-AndroidGateOutcome returns GATE_OUTPUT_INVALID for wrong field type"
+    }
+
+    Invoke-Control 'android_r2_an12_redacted_native_xml_selectors' {
+        # Realistic nested Android/Flutter hierarchy XML (FrameLayout -> ScrollView -> Card containers -> EditText/Buttons)
+        $cardMemberChildren = (New-UiNodeXml -ContentDesc 'M' -Bounds '[100,1060][180,1140]') +
+            (New-UiNodeXml -ContentDesc 'Member A' -Bounds '[210,1050][500,1110]') +
+            (New-UiNodeXml -ContentDesc 'Đã xác nhận · Có mặt' -Bounds '[210,1115][720,1165]') +
+            (New-UiNodeXml -ContentDesc 'Vắng' -ClassName 'android.widget.Button' -Clickable $true -Bounds '[100,1190][260,1260]') +
+            (New-UiNodeXml -ContentDesc 'Huỷ' -ClassName 'android.widget.Button' -Clickable $true -Bounds '[280,1190][420,1260]')
+        $cardMember = New-UiNodeXml -ClassName 'android.view.View' -Bounds '[40,1030][1040,1280]' -Children $cardMemberChildren
+        # Peer button placed outside Member A's Card container with missing peer label
+        $unlabeledPeerBtn = New-UiNodeXml -ContentDesc 'Có mặt' -ClassName 'android.widget.Button' -Clickable $true -Bounds '[100,1490][300,1570]'
+        $scrollView = New-UiNodeXml -ClassName 'android.widget.ScrollView' -Bounds '[0,220][1080,2200]' -Children (
+            (New-UiNodeXml -ContentDesc 'Chi tiết buổi chơi' -Bounds '[120,100][800,180]') +
+            (New-UiNodeXml -ContentDesc 'Danh sách đăng ký' -Bounds '[40,950][600,1010]') +
+            $cardMember +
+            $unlabeledPeerBtn
+        )
+        $nestedDetailTree = Parse-AndroidUiXml -XmlText (New-UiXml -Nodes @((New-UiNodeXml -ClassName 'android.widget.FrameLayout' -Bounds '[0,0][1080,2400]' -Children $scrollView)))
+
+        # With tree container proof, Member A's region strictly encloses only Card [1030..1280] and excludes unlabeled peer button at 1490!
+        $reg = Get-ScopedPlayerRowRegion -UiTree $nestedDetailTree -PlayerName 'Member A' -AllPlayerNames @('Member A', 'Guest A')
+        Assert-True ($null -ne $reg) "Tree container resolves Member A row even when peer is offscreen/unlabeled"
+        Assert-True ($reg.MaxTop -le 1280) "Row container bounds exclude unlabeled peer button at 1490 (MaxTop=$($reg.MaxTop))"
+        $leakedBtns = @(Find-AndroidUiNodes -UiTree $nestedDetailTree -ExactContentDesc 'Có mặt' -MinTop $reg.MinTop -MaxBottom $reg.MaxTop)
+        Assert-Equal $leakedBtns.Count 0 "Zero peer buttons leaked into Member A row container"
+
+        # Nested auth/dialog/summary native selectors
+        $authNested = New-UiXml -Nodes @(
+            (New-UiNodeXml -ClassName 'android.widget.FrameLayout' -Bounds '[0,0][1080,2400]' -Children (
+                (New-UiNodeXml -ContentDesc "Đăng Nhập`nTab 1 of 3" -ClassName 'android.view.View' -Clickable $true -Bounds '[0,200][360,300]') +
+                (New-UiNodeXml -Hint 'Email' -Text '' -ClassName 'android.widget.EditText' -Clickable $true -Bounds '[60,500][1020,620]') +
+                (New-UiNodeXml -ContentDesc 'Đăng Nhập' -ClassName 'android.widget.Button' -Clickable $true -Bounds '[60,840][1020,960]')
+            ))
+        )
+        $authTree = Parse-AndroidUiXml -XmlText $authNested
+        $submit = Find-AndroidUiNode -UiTree $authTree -ExactContentDesc 'Đăng Nhập' -RequireClickable -RequireEnabled
+        Assert-Equal $submit.Bounds.top 840 "Nested auth XML selects exact submit Button rather than Tab"
+    }
+
+    Invoke-Control 'android_r2_an14_adb_shell_argument_joining_dump_verify' {
+        # 1. Absent file after rm -f => PASS
+        $wsOk = New-MockAndroidWorkspace -Name 'r2-an14-ok'
+        $mockOk = New-MockAndroidAppHarness -Workspace $wsOk
+        $pOk = Set-AndroidUiDumpDevicePath -RunToken 'r2an14ok'
+        $null = Invoke-AdbCommand -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -ArgList @('shell', 'uiautomator', 'dump', $pOk) -InjectedAdbRunner $mockOk.AdbRunner
+        $rmRes = Remove-AndroidUiDumpFile -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -InjectedAdbRunner $mockOk.AdbRunner
+        Assert-Equal $rmRes $true "Remove-AndroidUiDumpFile passes ADB shell joining check when file absent"
+
+        # 2. File remains present (rm ignored) => UI_DUMP_CLEANUP_FAILED
+        $wsPres = New-MockAndroidWorkspace -Name 'r2-an14-pres'
+        $mockPres = New-MockAndroidAppHarness -Workspace $wsPres
+        $pPres = Set-AndroidUiDumpDevicePath -RunToken 'r2an14pres'
+        $null = Invoke-AdbCommand -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -ArgList @('shell', 'uiautomator', 'dump', $pPres) -InjectedAdbRunner $mockPres.AdbRunner
+        $presCode = ''
+        try {
+            $null = Remove-AndroidUiDumpFile -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -InjectedAdbRunner ({
+                param($fa, $t, $tag)
+                if ($fa[2] -ceq 'shell' -and $fa[3] -ceq 'rm') {
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                return (& $mockPres.AdbRunner $fa $t $tag)
+            })
+        } catch {
+            $presCode = Get-AndroidUiErrorCode -Exception $_.Exception
+        }
+        Assert-Equal $presCode 'UI_DUMP_CLEANUP_FAILED' "Detects PRESENT file after no-op rm"
+
+        # 3. Verification shell returns nonzero => UI_DUMP_CLEANUP_FAILED
+        $wsErr = New-MockAndroidWorkspace -Name 'r2-an14-err'
+        $mockErr = New-MockAndroidAppHarness -Workspace $wsErr -Behavior @{ FailDumpVerifyShellError = $true }
+        $pErr = Set-AndroidUiDumpDevicePath -RunToken 'r2an14err'
+        $null = Invoke-AdbCommand -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -ArgList @('shell', 'uiautomator', 'dump', $pErr) -InjectedAdbRunner $mockErr.AdbRunner
+        $errCode = ''
+        try {
+            $null = Remove-AndroidUiDumpFile -AdbExe 'mock-adb' -DeviceSerial 'emulator-5554' -InjectedAdbRunner $mockErr.AdbRunner
+        } catch {
+            $errCode = Get-AndroidUiErrorCode -Exception $_.Exception
+        }
+        Assert-Equal $errCode 'UI_DUMP_CLEANUP_FAILED' "Verification shell nonzero fails with UI_DUMP_CLEANUP_FAILED"
+    }
+
+    Invoke-Control 'android_r2_an15_cleanup_strict_targets_and_remaining_schema' {
+        # 1. remaining = {} => exit 1 AND ownership journal NOT scrubbed
+        $wsEmpty = New-MockAndroidWorkspace -Name 'r2-an15-empty' -DbConfig @{ cleanup_remaining_override_json = '{}' }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsEmpty -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an15-empty"
+        $clnEmpty = Invoke-FixtureWithMockDocker -Workspace $wsEmpty -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal $clnEmpty.ExitCode 1 "Cleanup remaining={} exits 1, never vacuously PASS"
+        $ownEmpty = [System.IO.File]::ReadAllText((Join-Path $wsEmpty.Root '.build\bh07-android-lifecycle\private\android-r1-ownership.json'))
+        Assert-True ($ownEmpty -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}') "Journal NOT scrubbed when remaining={} fails schema"
+
+        # 2. remaining missing 'operations' key => exit 1 AND ownership journal NOT scrubbed
+        $missingOpsJson = '{"sessions":0,"players":0,"expenses":0,"revisions":0,"charges":0,"audits":0}'
+        $wsMissing = New-MockAndroidWorkspace -Name 'r2-an15-noops' -DbConfig @{ cleanup_remaining_override_json = $missingOpsJson }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsMissing -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an15-noops"
+        $clnMissing = Invoke-FixtureWithMockDocker -Workspace $wsMissing -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal $clnMissing.ExitCode 1 "Cleanup remaining missing operations exits 1"
+        $ownMissing = [System.IO.File]::ReadAllText((Join-Path $wsMissing.Root '.build\bh07-android-lifecycle\private\android-r1-ownership.json'))
+        Assert-True ($ownMissing -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}') "Journal NOT scrubbed when remaining missing operations"
+
+        # 3. targets = {} => exit 1 AND ownership journal NOT scrubbed
+        $wsTarg = New-MockAndroidWorkspace -Name 'r2-an15-targ' -DbConfig @{ cleanup_targets_override_json = '{}' }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsTarg -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an15-targ"
+        $clnTarg = Invoke-FixtureWithMockDocker -Workspace $wsTarg -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal $clnTarg.ExitCode 1 "Cleanup targets={} exits 1"
     }
 } finally {
     if (Test-Path -LiteralPath $scratchDir) {
