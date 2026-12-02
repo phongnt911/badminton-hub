@@ -252,22 +252,21 @@ function Invoke-AndroidFixtureCommand {
         $proc = $AsyncHandle.Proc
         $outTask = $AsyncHandle.OutTask
         $errTask = $AsyncHandle.ErrTask
-        $timedOut = $false
+        $deadlineUtc = ([datetime]$AsyncHandle.StartedUtc).AddSeconds($TimeoutSec)
         try {
             if (-not $proc.HasExited) {
-                $elapsedSec = ([datetime]::UtcNow - [datetime]$AsyncHandle.StartedUtc).TotalSeconds
-                $remMs = [Math]::Max(1, [int][Math]::Floor(($TimeoutSec - $elapsedSec) * 1000))
+                $remMs = [Math]::Max(0, [int][Math]::Floor(($deadlineUtc - [datetime]::UtcNow).TotalMilliseconds))
                 if (-not $proc.WaitForExit($remMs)) {
-                    $timedOut = $true
                     try { $proc.Kill($true) } catch {}
                     try { $proc.WaitForExit(2000) | Out-Null } catch {}
+                    return [pscustomobject]@{ ExitCode = -1; StdOut = ''; StdErr = ''; TimedOut = $true }
                 }
             }
-            if ($timedOut) {
+            $pipeBudgetMs = [Math]::Max(0, [int][Math]::Floor(($deadlineUtc - [datetime]::UtcNow).TotalMilliseconds))
+            if ($proc.ExitTime.ToUniversalTime() -gt $deadlineUtc -or
+                -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), $pipeBudgetMs)) {
                 return [pscustomobject]@{ ExitCode = -1; StdOut = ''; StdErr = ''; TimedOut = $true }
             }
-            [void]$outTask.Wait(2000)
-            [void]$errTask.Wait(2000)
             return [pscustomobject]@{
                 ExitCode = [int]$proc.ExitCode
                 StdOut   = $outTask.Result
@@ -308,6 +307,7 @@ function Invoke-AndroidFixtureCommand {
     }
     $proc = [System.Diagnostics.Process]::new()
     $proc.StartInfo = $psi
+    $startedUtc = [datetime]::UtcNow
     [void]$proc.Start()
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
@@ -315,7 +315,7 @@ function Invoke-AndroidFixtureCommand {
         Proc       = $proc
         OutTask    = $outTask
         ErrTask    = $errTask
-        StartedUtc = [datetime]::UtcNow
+        StartedUtc = $startedUtc
         TimeoutSec = $TimeoutSec
     }
     if ($StartOnly) {
@@ -568,11 +568,7 @@ function Test-AndroidReverse54321Active {
         [string]$DeviceSerial,
         [scriptblock]$InjectedAdbRunner = $null
     )
-    $res = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('reverse', '--list') -TimeoutMs 10000 -ActionTag 'reverse-list' -InjectedAdbRunner $InjectedAdbRunner
-    if ($res.ExitCode -ne 0) {
-        Fail-AndroidUi 'UI_ADB_COMMAND_FAILED' 'adb reverse --list failed'
-    }
-    return ([regex]::IsMatch($res.StdOut, '(?m)\btcp:54321\s+tcp:54321\b'))
+    return (Get-AndroidReverse54321Snapshot -AdbExe $AdbExe -DeviceSerial $DeviceSerial -InjectedAdbRunner $InjectedAdbRunner)
 }
 
 function Set-AndroidReverse54321 {
@@ -718,40 +714,25 @@ function Get-ScopedPlayerRowRegion {
         $ancId = [int]$anc.ParentId
     }
 
-    # Bounded flat-tree fallback: require an explicit closed lower boundary when any peer label is missing.
+    # A section heading bounds the list, but only visible peer labels bound a flat player row.
     $boundaryTop = $viewportBottom
-    $hasLowerBoundary = $false
-    $peersMissing = 0
 
     foreach ($other in $otherPlayers) {
-        $otherNodes = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $other)
-        if ($otherNodes.Count -eq 0) {
-            $peersMissing++
-            continue
+        $otherNodes = @(Find-AndroidUiNodes -UiTree $UiTree -ExactContentDesc $other | Where-Object { $_.Bounds.bounds_valid })
+        if ($otherNodes.Count -ne 1) {
+            return $null
         }
-        foreach ($on in $otherNodes) {
-            if ($on.Bounds.bounds_valid -and $on.Bounds.top -gt $pNode.Bounds.top) {
-                if ($on.Bounds.top -le $viewportBottom) {
-                    $hasLowerBoundary = $true
-                }
-                if ($on.Bounds.top -lt $boundaryTop) {
-                    $boundaryTop = [int]$on.Bounds.top
-                }
-            }
+        $on = $otherNodes[0]
+        if ($on.Bounds.top -gt $pNode.Bounds.top) {
+            $boundaryTop = [Math]::Min($boundaryTop, [int]$on.Bounds.top)
         }
     }
     foreach ($sep in @(Find-AndroidUiNodes -UiTree $UiTree -RegexContentDesc $headerRx)) {
-        if ($sep.Bounds.bounds_valid -and $sep.Bounds.top -gt $pNode.Bounds.top -and $sep.Bounds.top -le $viewportBottom) {
-            $hasLowerBoundary = $true
-            if ($sep.Bounds.top -lt $boundaryTop) {
-                $boundaryTop = [int]$sep.Bounds.top
-            }
+        if ($sep.Bounds.bounds_valid -and $sep.Bounds.top -gt $pNode.Bounds.top) {
+            $boundaryTop = [Math]::Min($boundaryTop, [int]$sep.Bounds.top)
         }
     }
 
-    if ((-not $hasLowerBoundary) -and ($peersMissing -gt 0)) {
-        return $null
-    }
     if ($boundaryTop -le $pNode.Bounds.top) {
         return $null
     }
@@ -1348,14 +1329,25 @@ function Invoke-AndroidLifecycleRun {
         $offProc = $null
         if ($null -eq $InjectedFixtureRunner) {
             $gateHandle = Invoke-AndroidFixtureCommand -Action 'offline' -FixtureLabel $FixtureLabel -FixtureScriptFullPath $fixtureScriptFullPath -RepoRoot $RepoRoot -ExtraArgs @('--run-id', $fixtureRunId, '--expected-session-sha12', $sessionSha12) -TimeoutSec $GateTimeoutSeconds -StartOnly
+            $gateDeadlineUtc = $gateHandle.StartedUtc.AddSeconds($GateTimeoutSeconds)
             $collectedGate = $false
             try {
                 while (-not $gateHandle.Proc.HasExited) {
-                    $gateElapsedMs = ([datetime]::UtcNow - [datetime]$gateHandle.StartedUtc).TotalMilliseconds
-                    if ($gateElapsedMs -ge ($GateTimeoutSeconds * 1000)) {
+                    $sampleStartUtc = [datetime]::UtcNow
+                    if (($gateDeadlineUtc - $sampleStartUtc).TotalMilliseconds -lt 1) {
                         break
                     }
-                    $lastSampleTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc ([datetime]::UtcNow.AddMilliseconds($StepTimeoutMs)) -WaitTag 'offline_observe_gate' -InjectedAdbRunner $InjectedAdbRunner
+                    $sampleDeadlineUtc = $sampleStartUtc.AddMilliseconds($StepTimeoutMs)
+                    if ($sampleDeadlineUtc -gt $gateDeadlineUtc) { $sampleDeadlineUtc = $gateDeadlineUtc }
+                    try {
+                        $lastSampleTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -DeadlineUtc $sampleDeadlineUtc -WaitTag 'offline_observe_gate' -InjectedAdbRunner $InjectedAdbRunner
+                    } catch {
+                        if ($sampleDeadlineUtc -eq $gateDeadlineUtc -and
+                            (Get-AndroidUiErrorCode -Exception $_.Exception) -in @('UI_WAIT_TIMEOUT', 'UI_ADB_TIMEOUT')) {
+                            break
+                        }
+                        throw
+                    }
                     $sampleNow = & $nowUtcFn
                     if ($null -ne $prevSampleUtc) {
                         $gapMs = ($sampleNow - $prevSampleUtc).TotalMilliseconds
@@ -1571,9 +1563,7 @@ function Invoke-AndroidLifecycleRun {
                 $cleanupDumpVerifiedAbsent = $false
             }
         }
-        $ownershipPrivatePath = Join-Path $RepoRoot ".build/bh07-android-lifecycle/private/$FixtureLabel-ownership.json"
-        $ownershipLegacyPath = Join-Path $RepoRoot ".build/bh07-android-lifecycle/$FixtureLabel-ownership.json"
-        if ($fixtureSeedAttempted -or (Test-Path -LiteralPath $ownershipPrivatePath -PathType Leaf) -or (Test-Path -LiteralPath $ownershipLegacyPath -PathType Leaf)) {
+        if ($fixtureSeedAttempted) {
             $cleanupFixtureRan = $true
             try {
                 $clnArgs = @('--run-id', $fixtureRunId)

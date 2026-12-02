@@ -16,7 +16,10 @@ AUTH_CONTAINER = 'bh07-android-auth'
 KONG_CONTAINER = 'bh07-android-kong'
 DB_IMAGE = 'postgres:17'
 DB_NETWORK = 'bh07-android-network'
+KONG_CONFIG = '/home/kong/kong.json'
+LOCAL_DOCKER_HOST_RE = re.compile(r'(?:npipe:////\./pipe/[a-zA-Z0-9_.-]+|unix:///(?!/)[^\r\n]+)')
 SESSION_TITLE = 'BH07 Android V2 lifecycle'
+FIXTURE_SQL_LOCK = "PERFORM pg_advisory_xact_lock(hashtextextended('bh07-android-lifecycle-fixture', 0));"
 LABEL_RE = re.compile(r'\Aandroid(-r[1-9])?\Z')
 RUN_ID_RE = re.compile(r'\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\Z')
 SHA12_RE = re.compile(r'\A[0-9a-f]{12}\Z')
@@ -281,8 +284,8 @@ def _resolve_docker() -> str:
     if env_ctx and env_ctx != 'default':
         raise CollectionError('DOCKER_CONTEXT_NOT_LOCAL', f'Refuse non-default DOCKER_CONTEXT env: {env_ctx}')
     env_host = os.environ.get('DOCKER_HOST', '')
-    if env_host and not (env_host.startswith('npipe://') or env_host.startswith('unix://')):
-        raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', f'Refuse non-local DOCKER_HOST env: {env_host}')
+    if env_host and not LOCAL_DOCKER_HOST_RE.fullmatch(env_host):
+        raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', 'Refuse non-local DOCKER_HOST endpoint')
     docker_exe = shutil.which('docker')
     if not docker_exe:
         raise CollectionError('DOCKER_NOT_FOUND', 'docker executable not found in PATH')
@@ -340,8 +343,8 @@ def _verify_docker_target(docker_exe: str) -> str:
         host = ctx_list[0]['Endpoints']['docker']['Host']
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise CollectionError('DOCKER_CONTEXT_INVALID', 'Invalid docker context inspect payload') from exc
-    if not isinstance(host, str) or not (host.startswith('npipe://') or host.startswith('unix://')):
-        raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', f'Refuse non-local docker host endpoint: {host}')
+    if not isinstance(host, str) or not LOCAL_DOCKER_HOST_RE.fullmatch(host):
+        raise CollectionError('DOCKER_ENDPOINT_NOT_LOCAL', 'Refuse non-local Docker context endpoint')
 
     net_raw = _run_docker_cmd(
         docker_exe,
@@ -397,8 +400,10 @@ def _verify_docker_target(docker_exe: str) -> str:
             raise CollectionError('DOCKER_STACK_MISMATCH', 'Auth/REST service does not match bh07-android DB stack')
 
     try:
+        kong_id = kong_info['Id']
         kong_running = kong_info['State']['Running'] is True
         kong_img = kong_info['Config']['Image']
+        kong_env = kong_info['Config'].get('Env') or []
         kong_net = ((kong_info.get('NetworkSettings') or {}).get('Networks') or {}).get(DB_NETWORK) or {}
         kong_ports = ((kong_info.get('NetworkSettings') or {}).get('Ports') or {}).get('8000/tcp') or []
     except (KeyError, TypeError) as exc:
@@ -408,8 +413,29 @@ def _verify_docker_target(docker_exe: str) -> str:
         for b in kong_ports
     )
     if (not kong_running or not isinstance(kong_img, str) or not kong_img.startswith('ghcr.io/supabase/kong:')
-            or kong_net.get('NetworkID') != network_id or not has_54321):
+            or kong_net.get('NetworkID') != network_id or not has_54321
+            or not isinstance(kong_id, str) or not SHA256_RE.fullmatch(kong_id)
+            or 'KONG_DATABASE=off' not in kong_env or f'KONG_DECLARATIVE_CONFIG={KONG_CONFIG}' not in kong_env):
         raise CollectionError('DOCKER_KONG_MISMATCH', 'Kong gateway does not serve 127.0.0.1:54321 on bh07-android stack')
+
+    raw_config = _run_docker_cmd(
+        docker_exe, ['exec', kong_id, 'cat', KONG_CONFIG],
+        fail_code='DOCKER_KONG_CONFIG_FAILED', fail_msg='Failed to read local Kong routing config',
+    )
+    try:
+        services = json.loads(raw_config)['services']
+        routes = [
+            (svc['name'], svc['url'], route['paths'], route.get('strip_path') is True)
+            for svc in services for route in svc['routes']
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CollectionError('DOCKER_KONG_MISMATCH', 'Invalid local Kong routing config') from exc
+    expected_routes = [
+        ('auth', f'http://{AUTH_CONTAINER}:9999/', ['/auth/v1/'], True),
+        ('rest', f'http://{REST_CONTAINER}:3000/', ['/rest/v1/'], True),
+    ]
+    if len(services) != 2 or len(routes) != 2 or any(route not in routes for route in expected_routes):
+        raise CollectionError('DOCKER_KONG_MISMATCH', 'Kong auth/REST routes do not match the local stack')
 
     return db_cid
 
@@ -513,6 +539,54 @@ session_related_ops AS (
     AND o.payload_hash = md5(jsonb_build_array('{sid}'::uuid, 2::bigint)::text)
   )
 )"""
+
+
+def _cleanup_transaction_sql(sid: str, marker: str, expect_owned_flag: int, pending_seed_flag: int) -> str:
+    # Capture one set of composite keys under the fixture-row lock and verify it before deleting the audit.
+    return f"""BEGIN;
+DO $$
+DECLARE
+  v_desc text;
+BEGIN
+  {FIXTURE_SQL_LOCK}
+  SELECT description INTO v_desc FROM sessions WHERE id='{sid}' FOR UPDATE;
+  IF FOUND THEN
+    IF coalesce(v_desc, '') <> '{marker}' THEN
+      RAISE EXCEPTION 'ownership mismatch';
+    END IF;
+  ELSIF {expect_owned_flag} = 1 THEN
+    RAISE EXCEPTION 'owned session vanished before cleanup lock';
+  ELSIF {pending_seed_flag} = 1 THEN
+    RAISE EXCEPTION 'pending seed has no visible owned row';
+  END IF;
+END $$;
+CREATE TEMP TABLE _bh07_op_targets ON COMMIT DROP AS
+{_session_audit_and_ops_ctes(sid)}
+SELECT DISTINCT actor_user_id, operation, request_id
+FROM session_related_ops
+WHERE EXISTS (SELECT 1 FROM sessions WHERE id='{sid}' AND description='{marker}');
+DELETE FROM operation_requests o
+USING _bh07_op_targets s
+WHERE o.actor_user_id = s.actor_user_id
+  AND o.operation = s.operation
+  AND o.request_id = s.request_id;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM operation_requests o
+    JOIN _bh07_op_targets s USING (actor_user_id, operation, request_id)
+  ) THEN
+    RAISE EXCEPTION 'captured operations remain';
+  END IF;
+END $$;
+DELETE FROM audit_events WHERE session_id='{sid}'
+  AND EXISTS (SELECT 1 FROM sessions WHERE id='{sid}' AND description='{marker}');
+DELETE FROM sessions WHERE id='{sid}' AND description='{marker}';
+SELECT json_build_object(
+  'targets',
+  coalesce((SELECT json_agg(json_build_object('actor_user_id', actor_user_id::text, 'operation', operation, 'request_id', request_id::text)) FROM _bh07_op_targets), '[]'::json)
+);
+COMMIT;"""
 
 
 def validate_gate(result: dict, action: str) -> None:
@@ -656,6 +730,7 @@ def _run_fixture(argv: list[str]) -> int:
             meta_record = {
                 **ids,
                 'run_id': run_id,
+                'db_container_id': db_container_id,
                 'session_sha12': sid_sha12,
                 'preflight_collision_count': 0,
                 'title_collision_count': 0,
@@ -671,6 +746,13 @@ def _run_fixture(argv: list[str]) -> int:
                 docker_exe,
                 db_container_id,
                 f"""BEGIN;
+DO $$
+BEGIN
+  {FIXTURE_SQL_LOCK}
+  IF EXISTS (SELECT 1 FROM sessions WHERE title='{SESSION_TITLE}') THEN
+    RAISE EXCEPTION 'fixture title collision under seed lock';
+  END IF;
+END $$;
 INSERT INTO sessions(id,club_id,host_user_id,venue_id,title,description,starts_at,ends_at,capacity,court_count,visibility,lifecycle,approval_mode,fee_mode,version,billing_input_version)
 SELECT '{sid}','aaaaaaaa-1111-4111-8111-111111111111',id,'cccccccc-3333-4333-8333-333333333333','{SESSION_TITLE}','{marker}','2026-10-01 10:00:00+00','2026-10-01 12:00:00+00',8,2,'public','published','auto_confirm','split_actual',1,1 FROM auth.users WHERE email='ownera@example.test';
 INSERT INTO session_staff(session_id,user_id,role,status) SELECT '{sid}',id,'cohost','active' FROM auth.users WHERE email='cohosta@example.test';
@@ -752,6 +834,8 @@ COMMIT;""",
 
         if ids.get('cleaned_up') is True or ids.get('scrubbed_after_cleanup') is True:
             raise CollectionError('OWNERSHIP_ALREADY_CLEANED', 'Ownership receipt has already been cleaned and scrubbed')
+        if ids.get('db_container_id') != db_container_id:
+            raise CollectionError('OWNERSHIP_DB_TARGET_MISMATCH', 'Ownership receipt does not belong to the verified DB container')
 
         try:
             sid = str(uuid.UUID(ids['session']))
@@ -882,54 +966,23 @@ SELECT json_build_object(
         if owned_count > 0:
             _oracle_assert(owned == {'count': 1, 'owned': True}, 'ORACLE_UNOWNED_ROW', 'Refuse cleanup without exact owned fixture row')
 
-        # AN3: Single atomic transaction locks FOR UPDATE BEFORE checking marker,
-        # handles vanished owned row explicitly, captures composite PK targets under lock,
-        # deletes using that exact set, and returns the exact captured targets.
-        expect_owned_flag = 1 if owned_count > 0 else 0
         tx_out = _sql_json(
             docker_exe,
             db_container_id,
-            f"""BEGIN;
-DO $$
-DECLARE
-  v_desc text;
-BEGIN
-  SELECT description INTO v_desc FROM sessions WHERE id='{sid}' FOR UPDATE;
-  IF FOUND THEN
-    IF coalesce(v_desc, '') <> '{marker}' THEN
-      RAISE EXCEPTION 'ownership mismatch';
-    END IF;
-  ELSIF {expect_owned_flag} = 1 THEN
-    RAISE EXCEPTION 'owned session vanished before cleanup lock';
-  END IF;
-END $$;
-CREATE TEMP TABLE _bh07_op_targets ON COMMIT DROP AS
-{_session_audit_and_ops_ctes(sid)}
-SELECT DISTINCT actor_user_id, operation, request_id
-FROM session_related_ops;
-DELETE FROM operation_requests o
-USING _bh07_op_targets s
-WHERE o.actor_user_id = s.actor_user_id
-  AND o.operation = s.operation
-  AND o.request_id = s.request_id;
-DELETE FROM audit_events WHERE session_id='{sid}';
-DELETE FROM sessions WHERE id='{sid}' AND description='{marker}';
-SELECT json_build_object(
-  'targets',
-  coalesce((SELECT json_agg(json_build_object('actor_user_id', actor_user_id::text, 'operation', operation, 'request_id', request_id::text)) FROM _bh07_op_targets), '[]'::json)
-);
-COMMIT;""",
+            _cleanup_transaction_sql(sid, marker, int(owned_count > 0), int(ids.get('created') is not True)),
         )
         if 'targets' not in tx_out or not isinstance(tx_out['targets'], list):
             raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup transaction missing valid targets list')
         target_tuples: list[tuple[str, str, str]] = []
         for item in tx_out['targets']:
-            if not isinstance(item, dict):
-                raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup target entry must be a JSON object')
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(key), str) for key in ('actor_user_id', 'operation', 'request_id')
+            ):
+                raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup target requires three string fields')
             try:
-                act = str(uuid.UUID(str(item['actor_user_id'])))
-                op = str(item['operation'])
-                req = str(uuid.UUID(str(item['request_id'])))
+                act = str(uuid.UUID(item['actor_user_id']))
+                op = item['operation']
+                req = str(uuid.UUID(item['request_id']))
             except (KeyError, ValueError, TypeError) as exc:
                 raise CollectionError('SQL_INVALID_TARGETS_SCHEMA', 'Cleanup target entry missing valid composite PK fields') from exc
             if not OP_NAME_RE.fullmatch(op):

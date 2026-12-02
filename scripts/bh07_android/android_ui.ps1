@@ -287,7 +287,8 @@ function Assert-AndroidDeviceReady {
             Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' "Unexpected pm path count ($($pkgLines.Count)) for package '$PackageName'"
         }
         $remoteApkPath = $pkgLines[0].Substring(8).Trim()
-        if ($remoteApkPath -cnotmatch '\A/[A-Za-z0-9._/@-]+\.apk\z') {
+        # Android installation directories can contain ~~ prefixes and base64 padding.
+        if ($remoteApkPath -cnotmatch '\A/data/app/[A-Za-z0-9._/@~=-]+/base\.apk\z' -or $remoteApkPath -match '/\.\.?/') {
             Fail-AndroidUi 'UI_TARGET_GUARD_FAILED' 'Unexpected remote APK path format'
         }
         $shaRes = Invoke-AdbCommand -AdbExe $AdbExe -DeviceSerial $DeviceSerial -ArgList @('shell', 'sha256sum', $remoteApkPath) -TimeoutMs $TimeoutMs -ActionTag 'guard-apk-sha256' -InjectedAdbRunner $InjectedAdbRunner

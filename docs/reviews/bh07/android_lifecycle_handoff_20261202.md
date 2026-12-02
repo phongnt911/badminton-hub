@@ -8,14 +8,14 @@
   - Mốc code review R1 (lịch sử): `f11d4f77582d77b32a93d8d491819fc6e4037b13` (`f11d4f7`)
   - Mốc bàn giao Vòng 1 (lịch sử): `9e94cf8bef9c910b2691e4cfc36f1c34a9d577e4` (`9e94cf8`)
   - Mốc review R2 (lịch sử, tại đó còn mở `6 P1 + 8 P2`: `AN1–AN9, AN11–AN15`; `AN10` đã đóng): `6c827540ae1f2f6c02dde203945613b6950d0ceb` (`6c82754`)
-  - **`HEAD` hiện hành tại lúc bàn giao Vòng 2/2:** `456508b` (`feat/bh07-completion-local`)
-  - **Trạng thái commit / working tree tại lúc bàn giao:** Không tạo commit mới. Toàn bộ bản sửa Vòng 2/2 nằm ở **working tree chưa commit trên `HEAD 456508b`** trong đúng 5 file phạm vi dưới đây (`M scripts/bh07_android/android_lifecycle_fixture.py`, `android_ui.ps1`, `android_lifecycle_run.ps1`, `android_lifecycle_controls.ps1`, `docs/reviews/bh07/android_lifecycle_handoff_20261202.md`). Working tree hiện còn ghi nhận `M docs/reviews/bh07/firefox_independent_qa_20261202.md` và các mục untracked `?? .codex/anti-v4-read-session.local.json`, `?? claudecodeui/` không thuộc phạm vi AGY vòng 2 và được giữ nguyên không đụng tới.
+  - **Mốc bàn giao trước commit:** AGY giao bản sửa từ working tree trên `456508b`.
+  - **Mốc AGY được review vòng 3:** `44af3a89f7daeaf591524dd0c82ceaa03af362f5` (`44af3a8`), parent `8f8ab20`. Commit này chứa đúng 5 file trong phạm vi. Bốn hash bên dưới là của mốc này, khớp `.build/android-review/controls_r2_44af3a8.log` (40/40, exit 0).
 - **Ngày cập nhật:** 2026-12-02
 - **Phạm vi thay đổi:** Chỉ cập nhật đúng 5 file được phép thuộc gói dưới `scripts/bh07_android/` và `docs/reviews/bh07/android_lifecycle_handoff_20261202.md`. **Không** sửa app (`lib/`), backend/migration (`supabase/`), `AGENTS.md`, hay bất kỳ file/evidence nào khác.
 
 ---
 
-## 1. Danh sách file và SHA-256 hiện hành (sau Vòng sửa 2/2)
+## 1. Danh sách file và SHA-256 tại `44af3a8` (sau vòng sửa 2/2)
 
 | File | Mục đích | SHA-256 (khớp `-DryRun` và `controls.ps1` `40/40 PASS`) |
 | --- | --- | --- |
@@ -187,8 +187,8 @@ Sau khi đọc toàn bộ review R1 & R2 (`6c82754`), AGY viết 13 control tái
 | `AN8` | P2 | Truyền cùng `DeadlineUtc` + `UtcNowBlock` qua `Get-RemainingDeadlineMs` cho `Get-AndroidUiDump` (sau `cat` lẫn `parse`), `Invoke-AndroidTapPoint`, `Invoke-AndroidTapNode`, `Invoke-AndroidSwipe`, `Wait-AndroidUiCondition` (bỏ nới 100ms khi có `DeadlineUtc`), `Find-AndroidUiNodeWithScroll` (kiểm deadline sau match), và `Complete-PlayerCheckIn`. | `android_r2_an8_shared_deadline_for_tap_wait_and_post_scroll_match`, `android_an8_shared_deadline_rejects_overtime_dump_and_passes_remaining_timeout`, `M6` |
 | `AN9` | P2 | Chuyển lock + ownership journal vào `.build/bh07-android-lifecycle/private/`, thiết lập và xác minh ACL chủ sở hữu trước khi tạo journal (`icacls /inheritance:r` + kiểm Win32 `advapi32` SDDL `D:P` chỉ chứa user SID trên Windows; `0700`/`0600` + `stat` trên POSIX; không nuốt lỗi). | `android_r2_an9_windows_acl_verified_private_journal_storage`, `android_an9_private_dump_path_and_cleanup_verification_error` |
 | `AN11` | P2 | Siết schema JSON/kiểu thật tại cả `validate_gate` (`android_lifecycle_fixture.py`) và `Test-AndroidGateOutcome` (`android_lifecycle_run.ps1`) trước khi chấm oracle: JSON `{}` hoặc sai kiểu trả `collection` (`GATE_OUTPUT_INVALID` exit `1`), chỉ receipt hợp lệ sai đếm mới trả exit `2`. | `android_r2_an11_malformed_or_bad_type_gate_json_exits_1`, `android_an11_collection_error_at_gate_exits_1_vs_oracle_exits_2` |
-| `AN12` | P2 | Bổ sung ca kill tiến trình con thật sau `COMMIT` (`Sleep + Kill($true)`), ghép đối số `adb shell` thật, kiểm SQL với hàng trùng khóa/cùng `request_id`/thiếu 1:1, nested Android/Flutter XML selector, và cập nhật Mutant `M1`/`M6` assert hành vi thực. | `android_r2_an12_redacted_native_xml_selectors`, `android_isolated_single_line_mutants` (`M1–M6`), `android_an12_sql_filter_contract_and_native_ui_variants` |
-| `AN13` | P2 | Cập nhật chính xác `HEAD 456508b`, working tree chưa commit (gồm cả mục dirty ngoài phạm vi để trung thực), tách rõ mốc lịch sử (`bd7ffed`/`f11d4f7`/`9e94cf8`/`6c82754`), SHA-256 mới khớp `DryRun` & `controls`, thu hẹp mô tả `AN1`/`AN2`/`AN3`/`AN7`, và cập nhật `NOT RUN`. | Rà soát đối chiếu trực tiếp mục 1–6 của tài liệu này + `git status --short` / `git diff --stat` |
+| `AN12` | P2 | Kill tiến trình thật tại mốc `COMMIT` do mock Docker mô phỏng, kiểm ghép đối số `adb shell` trong mock, và chạy các ca hàng trùng khóa, XML tổng hợp và mutant M1–M6. | `android_r2_an12_redacted_native_xml_selectors` (tên control tại `44af3a8`), `android_isolated_single_line_mutants`, `android_an12_sql_filter_contract_and_native_ui_variants` |
+| `AN13` | P2 | `456508b` là mốc working tree khi AGY bàn giao. `44af3a8` là commit được review vòng 3 và được gắn với bốn hash của log điều phối viên. | Mục đầu, bảng SHA-256 ở mục 1 và log `controls_r2_44af3a8.log` |
 | `AN14` | P1 | Sửa `Remove-AndroidUiDumpFile` bỏ `sh -c test ...` lồng, truyền đúng chuỗi `if [ ! -e '$dumpPath' ]; then echo ABSENT; else echo PRESENT; fi` qua một lớp `adb shell`; cập nhật mock `adbRunner` mô phỏng chính xác quy tắc nối đối số dấu cách của `adb`. | `android_r2_an14_adb_shell_argument_joining_dump_verify`, toàn bộ ca E2E qua cleanup |
 | `AN15` | P2 | Buộc `targets` là danh sách bộ 3 khóa hợp lệ và `remaining` chứa đủ 7 khóa đếm (`int` thật `== 0`) ở cả `cleanup` lẫn SQL; giữ nguyên ownership journal (không scrub) và trả exit `1` nếu `{}` hoặc thiếu trường. | `android_r2_an15_cleanup_strict_targets_and_remaining_schema` |
 
@@ -196,7 +196,7 @@ Sau khi đọc toàn bộ review R1 & R2 (`6c82754`), AGY viết 13 control tái
 
 ## 5. Lịch sử sửa vòng 1 (2026-12-02 — tham chiếu)
 
-Vòng sửa 1 (mốc `6c82754`) đã đạt `27/27 PASS` ở controls thời điểm đó nhưng còn mở `6 P1 + 8 P2` (`AN1–AN9, AN11–AN15`, đã đóng `AN10`). Toàn bộ 14 phát hiện mở từ `6c82754` đã được xử lý và kiểm chứng ở Mục 3–4 phía trên.
+Vòng sửa 1 (mốc `6c82754`) có `27/27 PASS` ở controls và còn mở `6 P1 + 8 P2` (`AN1–AN9, AN11–AN15`, đã đóng `AN10`). Mục 3–4 ghi kết quả controls và phản hồi của AGY ở vòng sửa 2/2. Trạng thái từng phát hiện sau vòng 3 nằm trong báo cáo review. [Review vòng 3](android_lifecycle_review_r1_20261202.md#vòng-3-44af3a8)
 
 ---
 
@@ -215,4 +215,16 @@ Vòng sửa 1 (mốc `6c82754`) đã đạt `27/27 PASS` ở controls thời đi
 - **Chưa chạy runtime thật trên Android emulator (`emulator-5554` / `bh07_api36`) hoặc `adb` thật** (gồm guard AVD/manifest/APK thật, luồng a–f, cây native thực tế, khóa cross-process thật, thao tác `reverse` và xóa kiểm XML qua `adb.exe` thật).
 - **Chưa chạy Docker/Kong/PostgreSQL thật cho `preflight`, `seed`, `offline`, `completed`, `cleanup`** (bao gồm cạnh tranh 2 kết nối PostgreSQL thật khi đổi marker dưới khóa `FOR UPDATE` và hard kill thật tiến trình ngay sau `COMMIT` trên Postgres 17 thật).
 - **Chưa chạy `flutter analyze`, `flutter test`, thiết bị Android vật lý, iOS, hay matrix đa actor / deep link / copy-QR trên Android.**
-- **Chưa commit; toàn V2 / BH-07 / V8 vẫn chưa nghiệm thu; không merge main, deploy, pilot hay chuyển BH-08.**
+- **Toàn V2 / BH-07 / V8 vẫn chưa nghiệm thu.**
+
+## 7. Sửa trực tiếp sau `44af3a8`
+
+**Codex sửa trực tiếp, không độc lập.** Hash và 40/40 ở mục 1–3 thuộc bản AGY. Lệnh kiểm lại bản sửa nằm trong báo cáo review vòng 3. Control PostgreSQL tùy chọn dùng cùng SQL cleanup trên bảng tạm và kiểm mutant bỏ điều kiện actor. XML selector trong controls được dựng từ mã. Cây `uiautomator` trên emulator và ca tranh chấp hai kết nối PostgreSQL vẫn `NOT RUN`. [Review vòng 3](android_lifecycle_review_r1_20261202.md#vòng-3-44af3a8)
+
+Trước lượt runtime, tạo manifest ngay sau khi build APK debug bằng `flutter build apk --debug --dart-define-from-file=.build/android-local-runtime/flutter-local.json`. Dùng `package_name=com.badmintonhub.badminton_hub`, `build_mode=debug`, `app_env` và `supabase_url` từ chính file build vừa dùng, SHA-256 của `build/app/outputs/flutter-apk/app-debug.apk`, cùng 12 ký tự đầu SHA-256 của anon key theo UTF-8. Ghi các trường `package_name`, `build_mode`, `app_env`, `supabase_url`, `apk_sha256`, `anon_key_sha12` vào `.build/android-local-runtime/android-apk-manifest.json`. Cài đúng APK vừa băm lên `bh07_api36`. Manifest là chứng từ build do điều phối viên tạo.
+
+Nếu seed mất phản hồi và cleanup chưa thấy hàng sở hữu, giữ journal trong `private/` đến khi điều phối viên xác minh trạng thái SQL của lượt đó. Khi hàng có marker đã xuất hiện, chạy lại `cleanup` bằng run ID của journal trên DB container đã seed. Journal tạo trước bản sửa thiếu ID container cần đối chiếu riêng trên instance ban đầu trước khi xử lý.
+
+## Điều phối viên kiểm sau Codex sửa trực tiếp vòng 3 (02/12/2026)
+
+Trên working tree chứa bản sửa trực tiếp của Codex (không độc lập): controls 40/40 PASS exit 0; `-DryRun` exit 0; `py_compile` OK; controls `-WithPostgres` 41/41 PASS exit 0, gồm `android_r3_an12_postgres_composite_cleanup` trên bảng TEMP (`search_path = pg_temp`, UUID tổng hợp) với fingerprint DB trước/sau giống hệt (21 bảng/92 dòng, sha256 `9c0430c7721e`). AN12 còn phần mẫu XML native từ emulator, chỉ có ở runtime thật (NOT RUN).

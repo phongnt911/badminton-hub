@@ -1,6 +1,6 @@
 # BH-07 V2 Android lifecycle giai đoạn 1 — Review độc lập vòng 1
 
-**Kết luận hiện hành (vòng 2, `6c82754`) — Chưa đạt phạm vi tooling Android giai đoạn 1 (0 P0, 6 P1, 8 P2 còn mở).**
+**Kết luận hiện hành (vòng 3, `44af3a8` và bản sửa trực tiếp) — Chưa đạt phạm vi tooling Android giai đoạn 1 (0 P0, 0 P1, 1 P2 còn mở về bằng chứng). Codex sửa trực tiếp, không độc lập.**
 
 ## Phạm vi và bằng chứng
 
@@ -113,3 +113,73 @@ Các tên script dưới đây nằm trong `scripts/bh07_android/`. Mức độ 
 Kết luận tooling tại `6c82754` dựa trên review tĩnh độc lập và log mock/DryRun của điều phối viên. V2 Android, toàn BH-07 và V8 vẫn chưa nghiệm thu.
 
 **Chưa đạt — 0 P0, 6 P1 và 8 P2 còn mở.**
+
+## Vòng 3 (44af3a8)
+
+Codex đối chiếu vòng sửa 2/2 của AGY trên `feat/bh07-completion-local`, base review `6c827540ae1f2f6c02dde203945613b6950d0ceb`, tested SHA `44af3a89f7daeaf591524dd0c82ceaa03af362f5`. Parent trực tiếp `8f8ab20`. Bảng dưới đây phân biệt kết quả tại SHA của AGY và trạng thái sau khi Codex sửa tại working tree. [Bàn giao](android_lifecycle_handoff_20261202.md)
+
+### Lệnh và bằng chứng
+
+| Ai chạy | Lệnh hoặc log | Kết quả |
+| --- | --- | --- |
+| Codex | `git status --short --branch`, `git rev-parse HEAD 6c82754 44af3a8^`, `git diff 6c82754 44af3a8` theo phạm vi gói, `git diff --name-status 8f8ab20 44af3a8`, `git diff --check` | Nhánh và SHA khớp. Delta từ base review có 11 file. Commit AGY có đúng 5 file của gói. Kiểm khoảng trắng delta gói và working tree exit 0. |
+| Điều phối viên | `pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1`, log `.build/android-review/controls_r2_44af3a8.log` | 40/40, `failed_controls=0`, `exit=0`. Codex băm byte của bốn blob Git tại `44af3a8`, khớp 4/4 hash trong log. Docker và ADB trong lượt này dùng mock. |
+| Điều phối viên / bàn giao | `pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -DryRun` và `python -I -m py_compile scripts/bh07_android/android_lifecycle_fixture.py` | Exit 0 ở mốc AGY theo đầu vào và mục 3 của bàn giao. |
+| Codex | `pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1` và `pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -DryRun` | `pwsh.exe` bị từ chối khởi chạy (`Access is denied`). Controls và DryRun tại working tree là `NOT RUN`. |
+| Codex | `python -I -m py_compile scripts/bh07_android/android_lifecycle_fixture.py` bằng Python 3.15 cài trong `uv`, cùng `compile()` hai đoạn Python trong controls và kiểm Python trong bộ nhớ | `py_compile` exit 0, hai đoạn Python biên dịch được. Kiểm tĩnh nhận pipe local, từ chối pipe host khác, và kiểm thứ tự khóa, hậu kiểm bộ khóa và `COMMIT` trong SQL dựng ra. |
+
+### Đối chiếu AN1–AN15
+
+Các số dòng trong cột bằng chứng trỏ tới working tree sau sửa, trừ nơi ghi `44af3a8`. `Đã sửa` là đánh giá theo delta và control đã thêm, chờ điều phối viên chạy lại.
+
+| ID | P0/P1/P2 | Tại `44af3a8` | Sau bản sửa trực tiếp | File:dòng và bằng chứng |
+| --- | --- | --- | --- | --- |
+| AN1 | P1 | Đóng | Đóng | `android_lifecycle_fixture.py:592–633,890–917`, `android_lifecycle_run.ps1:1522–1525`. Oracle kiểm số khóa phân biệt và operation mồ côi, chạy lại `completed` sau logout. Đối chiếu request ID/payload offline và retry vẫn `NOT RUN`. |
+| AN2 | P1 | Còn mở | Đã sửa | `android_lifecycle_fixture.py:231–276,544–561,732–757`, `android_lifecycle_controls.ps1:2024–2060`. AGY khóa OS và thay journal nguyên tử sau read-back. Tuy nhiên, cleanup từng có thể scrub journal khi seed chưa hiện hàng. Bản sửa dùng cùng advisory lock cho seed/cleanup, kiểm lại collision title trong transaction và giữ journal khi seed chưa xác nhận và hàng chưa hiện. Control kiểm lần dọn lại sau khi hàng xuất hiện. |
+| AN3 | P1 | Còn mở | Đã sửa | `android_lifecycle_fixture.py:544–589`, `android_lifecycle_controls.ps1:1812–1836`. AGY khóa hàng và dùng bộ ba khóa dưới cùng transaction. Tại `44af3a8`, nếu còn một operation chỉ truy được qua audit thì lần dọn đầu đã xóa audit trước khi hậu kiểm báo lỗi, làm mất liên kết cho lần dọn sau. Bản sửa buộc rollback trước xóa audit nếu khóa đã bắt còn tồn tại và chỉ xóa khi thấy row sở hữu. |
+| AN4 | P1 | Còn mở | Đã sửa | `android_ui.ps1:196–305`, `android_lifecycle_fixture.py:327–443,733,837–838`, `android_lifecycle_handoff_20261202.md` mục 7. AGY buộc AVD, manifest, hash và kiểm stack trước thao tác. Các phần thiếu về đường dẫn APK, tuyến Kong và ràng buộc instance DB được xử lý ở AN16–AN17. |
+| AN5 | P2 | Đóng đối với runner cùng workspace | Đóng | `android_lifecycle_run.ps1:540–613,1033–1043,1538–1591`. Khóa serial/cổng giữ qua restore và đích được kiểm trước khi gỡ. Bản sửa dùng cùng parser chính xác cho hậu kiểm reverse. |
+| AN6 | P2 | Còn mở | Đã sửa | `android_lifecycle_run.ps1:642–750,779–838`, `android_lifecycle_controls.ps1:2171–2193`. AGY thêm parent/child và chặn stub 26 px. Với cây phẳng, heading phía dưới vẫn có thể khiến nút peer mất nhãn lọt vào vùng tên người khác. Bản sửa đòi mỗi peer có đúng một nhãn có bounds hợp lệ trước khi dùng fallback. Control có heading phía dưới nút của peer bị mất nhãn. |
+| AN7 | P1 | Đóng trong phạm vi polling | Đóng | `android_lifecycle_run.ps1:1284–1398`, `android_lifecycle_controls.ps1:2195–2251`. Lấy mẫu đủ cửa sổ trước gate, tiếp tục trong gate và kiểm trước reconnect. Ca success giữa hai mẫu vẫn `NOT RUN`. Timeout phần sampling được xử ở AN18. |
+| AN8 | P2 | Đóng cho step UI | Đóng | `android_ui.ps1:457–507,654–714,754–889`, `android_lifecycle_run.ps1:769–838`. Deadline truyền qua dump, cat, parse, tap, swipe và wait. Thời hạn child gate được xử riêng ở AN18. |
+| AN9 | P2 | Đóng | Đóng | `android_lifecycle_fixture.py:149–228,1025–1040`, `android_ui.ps1:7–36`. Xác minh DACL hoặc mode, giữ journal trong `private/`, scrub sau hậu kiểm và báo lỗi nếu phép xóa dump thất bại. Credential tổng hợp qua argv đã khai phạm vi. |
+| AN10 | P2 | Đã đóng ở vòng 2 | Đóng | `android_lifecycle_run.ps1:108–115,958–976`. Giữ guard label và receipt lỗi chỉ trả hash. |
+| AN11 | P2 | Đóng | Đóng | `android_lifecycle_fixture.py:592–605`, `android_lifecycle_run.ps1:353–538`. Thiếu khóa hoặc sai kiểu gate trả lỗi thu thập. Sai điều kiện oracle trả 2. |
+| AN12 | P2 | Còn mở | **Còn mở** | `android_lifecycle_controls.ps1:2353–2442`. M1 tại `44af3a8` đã assert exit, verdict và bước d. XML phần còn lại là mẫu tự dựng. Bản sửa đặt lại tên control và thêm `-WithPostgres` dùng đúng SQL cleanup trên bảng tạm, gồm mutant bỏ điều kiện actor. Mẫu XML native đã lọc và cạnh tranh hai kết nối PostgreSQL thật vẫn thiếu. |
+| AN13 | P2 | Còn mở | Đã sửa | `android_lifecycle_handoff_20261202.md:5–14,190–199` và mục 7. Sửa mốc `456508b` thành lịch sử, gắn hash với `44af3a8`, sửa cách mô tả mock và khai phạm vi chưa chạy của bản Codex. |
+| AN14 | P1 | Đóng | Đóng | `android_ui.ps1:16–36`. Lệnh `if` đi thẳng vào `adb shell`. Controls có ca file vắng, file còn và lệnh lỗi. ADB thật vẫn `NOT RUN`. |
+| AN15 | P2 | Đóng lỗi thiếu khóa | Đóng | `android_lifecycle_fixture.py:974–1023`, `android_lifecycle_controls.ps1:2480–2511`. AGY buộc có mảng `targets` và đủ 7 bộ đếm. Codex bỏ ép kiểu ba khóa và bổ sung JSON có operation `null`. |
+
+### Phát hiện mới
+
+| ID | P0/P1/P2 | file:dòng (`44af3a8`) | Mô tả | Cách sửa |
+| --- | --- | --- | --- | --- |
+| AN16 | P1 | `android_ui.ps1:281–294`, `android_lifecycle_controls.ps1:849` | `pm path` của APK được cài bình thường có thể chứa `~~` và dấu `=` ở thư mục mã. Regex cũ từ chối cả hai, làm guard dừng trước khi băm APK của emulator. Mock dùng đường dẫn thiếu các ký tự này. [AOSP `getNextCodePath`](https://android.googlesource.com/platform/frameworks/base/%2B/refs/heads/main/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java#1212) | Nhận dạng `/data/app/.../base.apk` với bảng ký tự phù hợp, từ chối thành phần `.` và `..`, tiếp tục so SHA-256. Đổi mặc định mock sang đường dẫn có `~~` và `=`. |
+| AN17 | P1 | `android_lifecycle_fixture.py:279–285,343–344,399–414,656–668,745–769` | Kong cùng network và đúng port vẫn có thể cấu hình REST/Auth sang backend khác. Tiền tố `npipe://` cũng nhận đường pipe host khác. Mỗi action tự inspect DB mới nên cleanup có thể nhận container thay thế sau seed. | Kiểm host pipe local, đọc cấu hình declarative từ Kong đã ghim ID, xác minh hai tuyến Auth/REST, lưu ID DB lúc seed và đối chiếu lại trước gate/cleanup. Thêm ba ca âm tương ứng. |
+| AN18 | P2 | `android_lifecycle_run.ps1:251–275,1347–1375` | Poll bắt đầu dump với nguyên ngân sách của UI step khi gate sắp hết thời gian. Child đã thoát khi collector gọi vào thì được nhận ngay cả khi thoát trễ. Sau chờ pipe có timeout, đọc `.Result` vẫn có thể chờ thêm. | Chặn dump theo deadline gate, đối chiếu giờ child thoát và dùng thời gian còn lại để chờ cả hai pipe trước khi đọc kết quả. Thêm control collector gặp child đã thoát quá hạn. |
+
+### Sửa trực tiếp và lệnh điều phối viên
+
+**Codex sửa trực tiếp, không độc lập.** Thay đổi nằm trong bốn script và bàn giao của gói, cùng cập nhật báo cáo này. AN2, AN3, AN4, AN6, AN13 và AN16–AN18 đã có bản sửa. AN12 còn mở. Trạng thái các control mới/sửa là `NOT RUN` với PowerShell 7.
+
+Chạy từ thư mục gốc repo và ghi exit code từng lệnh, bằng `Get-FileHash -Algorithm SHA256` cho bốn script để gắn kết quả với bản sửa đang chạy.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -DryRun
+python -I -m py_compile scripts/bh07_android/android_lifecycle_fixture.py
+```
+
+Kỳ vọng 40 control và `failed_controls=0`, DryRun có `ok=true`, cả ba exit 0. Với stack local dành cho BH-07 đang chạy, lệnh dưới thêm một control PostgreSQL trên bảng tạm, kỳ vọng 41 control và exit 0.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1 -WithPostgres
+```
+
+### NOT RUN
+
+- Controls PowerShell 7, DryRun và control PostgreSQL tùy chọn của working tree sau sửa.
+- PostgreSQL/Kong/ADB thật cho luồng a–f, hard kill sát `COMMIT`, cạnh tranh hai kết nối khi đổi marker, fingerprint trước/sau, APK và cây XML native trên `bh07_api36`, cùng restore reverse trên thiết bị.
+- So request ID/payload giữa hai lần gửi, success biến mất giữa hai mẫu XML và mất mạng mức OS. `flutter analyze`, `flutter test`, Android vật lý, iOS và các ca còn lại của matrix §4.3. Toàn V2 Android/BH-07/V8 chưa nghiệm thu.
+
+**Chưa đạt — 1 phát hiện còn mở (AN12, P2). Codex sửa trực tiếp, không độc lập.**

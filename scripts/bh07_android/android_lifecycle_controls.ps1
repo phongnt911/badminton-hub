@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$WithPostgres)
+
+$ErrorActionPreference = 'Stop'
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $uiLibPath = Join-Path $PSScriptRoot 'android_ui.ps1'
@@ -225,6 +227,7 @@ function New-MockAndroidWorkspace {
         cleanup_fail_sql                            = if ($DbConfig.ContainsKey('cleanup_fail_sql')) { [bool]$DbConfig['cleanup_fail_sql'] } else { $false }
         cleanup_leftover_sessions                   = if ($DbConfig.ContainsKey('cleanup_leftover_sessions')) { [int]$DbConfig['cleanup_leftover_sessions'] } else { 0 }
         fail_after_insert_seed_sql                  = if ($DbConfig.ContainsKey('fail_after_insert_seed_sql')) { [bool]$DbConfig['fail_after_insert_seed_sql'] } else { $false }
+        fail_before_insert_commit                  = if ($DbConfig.ContainsKey('fail_before_insert_commit')) { [bool]$DbConfig['fail_before_insert_commit'] } else { $false }
         sleep_after_insert_commit_ms                = if ($DbConfig.ContainsKey('sleep_after_insert_commit_ms')) { [int]$DbConfig['sleep_after_insert_commit_ms'] } else { 0 }
         fail_sql_once_at_offline                    = if ($DbConfig.ContainsKey('fail_sql_once_at_offline')) { [bool]$DbConfig['fail_sql_once_at_offline'] } else { $false }
         offline_gate_sleep_ms                       = if ($DbConfig.ContainsKey('offline_gate_sleep_ms')) { [int]$DbConfig['offline_gate_sleep_ms'] } else { 0 }
@@ -251,6 +254,7 @@ function New-MockAndroidWorkspace {
         docker_has_postgres_password                = if ($DbConfig.ContainsKey('docker_has_postgres_password')) { [bool]$DbConfig['docker_has_postgres_password'] } else { $true }
         kong_running                                = if ($DbConfig.ContainsKey('kong_running')) { [bool]$DbConfig['kong_running'] } else { $true }
         kong_port                                   = if ($DbConfig.ContainsKey('kong_port')) { [string]$DbConfig['kong_port'] } else { '54321' }
+        kong_rest_url                               = if ($DbConfig.ContainsKey('kong_rest_url')) { [string]$DbConfig['kong_rest_url'] } else { 'http://bh07-android-rest:3000/' }
         kong_network_id                             = if ($DbConfig.ContainsKey('kong_network_id')) { [string]$DbConfig['kong_network_id'] } else { $defaultNetId }
         rest_db_host                                = if ($DbConfig.ContainsKey('rest_db_host')) { [string]$DbConfig['rest_db_host'] } else { 'bh07-android-db:5432/postgres' }
         auth_db_host                                = if ($DbConfig.ContainsKey('auth_db_host')) { [string]$DbConfig['auth_db_host'] } else { 'bh07-android-db:5432/postgres' }
@@ -333,7 +337,7 @@ if len(args) >= 3 and args[0] == 'network' and args[1] == 'inspect':
         'auth-id-3333': {'Name': 'bh07-android-auth'},
     }
     if kong_net_id == net_id:
-        containers_map['kong-id-4444'] = {'Name': 'bh07-android-kong'}
+        containers_map['4' * 64] = {'Name': 'bh07-android-kong'}
     print(json.dumps([{'Name': net_name, 'Id': net_id, 'Internal': True, 'Containers': containers_map}]))
     sys.exit(0)
 
@@ -378,16 +382,23 @@ if len(args) >= 2 and args[0] == 'inspect':
         nets = {net_name: {'NetworkID': kong_net_id}, 'bridge': {'NetworkID': 'bridge-net'}}
         ports = {'8000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': str(state.get('kong_port', '54321'))}]}
         print(json.dumps([{
-            'Id': 'kong-id-4444',
+            'Id': '4' * 64,
             'Name': '/' + target,
             'State': {'Running': state.get('kong_running', True)},
-            'Config': {'Image': 'ghcr.io/supabase/kong:2.8.1', 'Env': ['KONG_PROXY_LISTEN=0.0.0.0:8000']},
+            'Config': {'Image': 'ghcr.io/supabase/kong:2.8.1', 'Env': ['KONG_DATABASE=off', 'KONG_DECLARATIVE_CONFIG=/home/kong/kong.json']},
             'NetworkSettings': {'Networks': nets, 'Ports': ports},
         }]))
         sys.exit(0)
     sys.exit(1)
 
 if args and args[0] == 'exec':
+    if args[1:] == ['4' * 64, 'cat', '/home/kong/kong.json']:
+        save()
+        print(json.dumps({'services': [
+            {'name': 'auth', 'url': 'http://bh07-android-auth:9999/', 'routes': [{'paths': ['/auth/v1/'], 'strip_path': True}]},
+            {'name': 'rest', 'url': state.get('kong_rest_url', 'http://bh07-android-rest:3000/'), 'routes': [{'paths': ['/rest/v1/'], 'strip_path': True}]},
+        ]}))
+        sys.exit(0)
     exec_target = None
     for tok in args[1:]:
         if not tok.startswith('-'):
@@ -490,6 +501,9 @@ elif 'INSERT INTO sessions' in sql:
         state['session_id'] = m.group(1)
         state['title'] = m.group(2)
         state['marker'] = m.group(3)
+    if state.get('fail_before_insert_commit'):
+        save()
+        sys.exit(1)
     state['seeded'] = True
     state['deleted'] = False
     state['lifecycle'] = 'published'
@@ -642,6 +656,9 @@ elif 'DELETE FROM operation_requests' in sql:
     if state['cleanup_fail_sql']:
         save()
         sys.exit(1)
+    if not state['seeded'] and "RAISE EXCEPTION 'pending seed has no visible owned row'" in sql:
+        save()
+        sys.exit(1)
     sid = state.get('session_id') or ''
     ensure_stage_tables(sid, state.get('last_stage', 'offline'))
     # Check whether FOR UPDATE locks BEFORE checking marker inside DO $$
@@ -680,6 +697,9 @@ elif 'DELETE FROM operation_requests' in sql:
                 kept_ops.append(o)
         else:
             kept_ops.append(o)
+    if state.get('skip_delete_attendance_op') and "RAISE EXCEPTION 'captured operations remain'" in sql:
+        save()
+        sys.exit(1)
     state['operation_requests'] = kept_ops
     state['audit_events'] = [a for a in auds if a['session_id'] != sid]
     state['deleted'] = True
@@ -846,7 +866,7 @@ function New-MockAndroidAppHarness {
         PrivateCanaryInXml              = if ($Behavior.ContainsKey('PrivateCanaryInXml')) { [string]$Behavior['PrivateCanaryInXml'] } else { '' }
         DeviceQemu                      = if ($Behavior.ContainsKey('DeviceQemu')) { [string]$Behavior['DeviceQemu'] } else { '1' }
         DeviceAvdName                   = if ($Behavior.ContainsKey('DeviceAvdName')) { [string]$Behavior['DeviceAvdName'] } else { 'bh07_api36' }
-        DeviceApkPath                   = if ($Behavior.ContainsKey('DeviceApkPath')) { [string]$Behavior['DeviceApkPath'] } else { '/data/app/mock-bh07/base.apk' }
+        DeviceApkPath                   = if ($Behavior.ContainsKey('DeviceApkPath')) { [string]$Behavior['DeviceApkPath'] } else { '/data/app/~~Ab_12-xy==/com.badmintonhub.badminton_hub-qr_Z==/base.apk' }
         DeviceApkSha256                 = if ($Behavior.ContainsKey('DeviceApkSha256')) { [string]$Behavior['DeviceApkSha256'] } else { [string]$Workspace.ApkSha256 }
         NowUtc                          = [datetime]::UtcNow
     }
@@ -1810,11 +1830,14 @@ try {
         $remainingOps = @($stAfter['operation_requests'])
         Assert-Equal $remainingOps.Count 3 "All 3 unrelated sibling rows sharing request_id survived cleanup intact"
 
-        # Leftover fixture attendance row after audit deletion must still be caught by remaining check
+        # A failed operation deletion must preserve the audit needed for a retry.
         $wsLeak = New-MockAndroidWorkspace -Name 'an3-leak' -DbConfig @{ sibling_collision = $true; skip_delete_attendance_op = $true }
         Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsLeak -Action 'seed' -FixtureLabel 'android-r2').ExitCode 0 "Seed an3-leak"
         $clnLeak = Invoke-FixtureWithMockDocker -Workspace $wsLeak -Action 'cleanup' -FixtureLabel 'android-r2'
-        Assert-True ($clnLeak.ExitCode -ne 0) "Post-audit remaining check catches leftover record_attendance composite PK row"
+        Assert-True ($clnLeak.ExitCode -ne 0) 'A leftover record_attendance composite key fails cleanup'
+        $afterFailedCleanup = [System.IO.File]::ReadAllText($wsLeak.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal $afterFailedCleanup['deleted'] $false 'Failed delete rolled back before deleting the fixture'
+        Assert-True (@($afterFailedCleanup['audit_events']).Count -gt 0) 'Audit remains available for the next cleanup'
     }
 
     Invoke-Control 'android_an4_target_guards_block_unintended_targets_before_state_changes' {
@@ -2003,7 +2026,7 @@ try {
         Assert-True (-not $fxSrc.Contains('O_TRUNC')) "Ownership journal updates must use atomic temp+os.replace, never O_TRUNC"
 
         # Real child process kill ($proc.Kill($true)) AFTER mock_docker INSERT COMMIT while holding lock
-        $wsKill = New-MockAndroidWorkspace -Name 'r2-an2-kill' -DbConfig @{ sleep_after_insert_commit_ms = 5000 }
+        $wsKill = New-MockAndroidWorkspace -Name 'r2-an2-kill' -DbConfig @{ sleep_after_insert_commit_ms = 8000 }
         $mockKill = New-MockAndroidAppHarness -Workspace $wsKill
         $prevPath = $env:PATH
         $prevMockState = $env:BH07_MOCK_DOCKER_STATE
@@ -2013,7 +2036,7 @@ try {
             $env:PATH = "$($wsKill.BinDir);$prevPath"
             $env:BH07_MOCK_DOCKER_STATE = $wsKill.StatePath
             $env:BH07_MOCK_DB_STAGE = 'offline'
-            $resKill = Invoke-AndroidLifecycleRun -RepoRoot $wsKill.Root -FixtureLabel 'android-r1' -Label 'r2-an2-kill' -OutDir '.build/out-r2an2' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 1 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockKill.AdbRunner -InjectedSleepBlock $mockKill.SleepBlock -InjectedUtcNowBlock $mockKill.UtcNowBlock
+            $resKill = Invoke-AndroidLifecycleRun -RepoRoot $wsKill.Root -FixtureLabel 'android-r1' -Label 'r2-an2-kill' -OutDir '.build/out-r2an2' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail 'ownera@example.test' -OwnerPassword 'bh07-http-pass-123456' -StepTimeoutMs 3000 -OfflineObserveWindowMs 300 -GateTimeoutSeconds 3 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $mockKill.AdbRunner -InjectedSleepBlock $mockKill.SleepBlock -InjectedUtcNowBlock $mockKill.UtcNowBlock
         } finally {
             $env:PATH = $prevPath
             $env:BH07_MOCK_DOCKER_STATE = $prevMockState
@@ -2025,6 +2048,14 @@ try {
         Assert-Equal $resKill.Receipt['cleanup']['fixture_verified_absent'] $true "Cleanup acquired auto-released OS lock and verified committed row absent"
         $dbKillAfter = [System.IO.File]::ReadAllText($wsKill.StatePath) | ConvertFrom-Json -AsHashtable
         Assert-Equal $dbKillAfter['deleted'] $true "Committed session deleted after real process kill"
+
+        $wsPending = New-MockAndroidWorkspace -Name 'r3-an2-pending' -DbConfig @{ fail_before_insert_commit = $true }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsPending -Action 'seed' -FixtureLabel 'android-r1').ExitCode 1 'Simulated incomplete seed response'
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsPending -Action 'cleanup' -FixtureLabel 'android-r1').ExitCode 1 'An uncertain seed with no visible row cannot verify absence'
+        $pendingState = [System.IO.File]::ReadAllText($wsPending.StatePath) | ConvertFrom-Json -AsHashtable
+        $pendingState['seeded'] = $true
+        [System.IO.File]::WriteAllText($wsPending.StatePath, ($pendingState | ConvertTo-Json -Depth 20))
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsPending -Action 'cleanup' -FixtureLabel 'android-r1').ExitCode 0 'Preserved ownership permits cleanup once the matching seed is visible'
     }
 
     Invoke-Control 'android_r2_an3_for_update_lock_before_marker_and_single_tx_capture' {
@@ -2086,12 +2117,29 @@ try {
         $wsCid = New-MockAndroidWorkspace -Name 'r2-an4-cid'
         Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsCid -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed with pinned container ID"
         $cidState = [System.IO.File]::ReadAllText($wsCid.StatePath) | ConvertFrom-Json -AsHashtable
-        $execCmds = @($cidState['docker_commands'] | Where-Object { $_ -like '*exec*' })
+        $execCmds = @($cidState['docker_commands'] | Where-Object { $_ -like '*exec -i*' })
         Assert-True ($execCmds.Count -ge 1) "Docker exec commands recorded"
         $expectedCid = [string]$cidState['docker_container_id']
         foreach ($ec in $execCmds) {
             Assert-True ($ec.Contains($expectedCid)) "docker exec pins immutable 64-hex container ID ($ec)"
         }
+
+        $wsRoute = New-MockAndroidWorkspace -Name 'r3-kong-route' -DbConfig @{ kong_rest_url = 'http://different-backend.invalid:3000/' }
+        $badRoute = Invoke-FixtureWithMockDocker -Workspace $wsRoute -Action 'seed' -FixtureLabel 'android-r1'
+        Assert-Equal $badRoute.ExitCode 1 'Kong with the right port but wrong REST upstream is rejected'
+        $routeState = [System.IO.File]::ReadAllText($wsRoute.StatePath) | ConvertFrom-Json -AsHashtable
+        Assert-Equal (@($routeState['sql_calls']).Count) 0 'Mismatched Kong route prevented SQL'
+
+        $wsPipe = New-MockAndroidWorkspace -Name 'r3-remote-pipe' -DbConfig @{ docker_context_host = 'npipe:////remote-host/pipe/docker_engine' }
+        $remotePipe = Invoke-FixtureWithMockDocker -Workspace $wsPipe -Action 'preflight' -FixtureLabel 'android-r1'
+        Assert-Equal $remotePipe.ExitCode 1 'Remote named pipe is rejected'
+
+        $cidState['docker_container_id'] = '2' * 64
+        $cidState['sql_calls'] = @()
+        [System.IO.File]::WriteAllText($wsCid.StatePath, ($cidState | ConvertTo-Json -Depth 20))
+        $replacement = Invoke-FixtureWithMockDocker -Workspace $wsCid -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal $replacement.ExitCode 1 'Cleanup refuses a replacement DB container'
+        Assert-Equal (($replacement.StdOut | ConvertFrom-Json).code) 'OWNERSHIP_DB_TARGET_MISMATCH' 'Replacement rejected by the ownership check'
     }
 
     Invoke-Control 'android_r2_an5_cross_process_reverse_lock_and_pre_remove_conflict' {
@@ -2121,6 +2169,13 @@ try {
     }
 
     Invoke-Control 'android_r2_an6_row_proof_missing_peer_and_clipped_26px_stub' {
+        $decoy = Parse-AndroidUiXml -XmlText (New-UiXml -Nodes @(
+            (New-UiNodeXml -ContentDesc 'Member A' -Bounds '[80,300][400,360]'),
+            (New-UiNodeXml -ContentDesc 'Đã xác nhận · Chưa điểm danh' -Bounds '[80,370][680,430]'),
+            (New-UiNodeXml -ContentDesc 'Có mặt' -Clickable $true -Bounds '[80,500][300,580]'),
+            (New-UiNodeXml -ContentDesc 'Tài chính' -Bounds '[80,700][400,780]')
+        ))
+        Assert-True ($null -eq (Get-ScopedPlayerRowRegion -UiTree $decoy -PlayerName 'Member A' -AllPlayerNames @('Member A', 'Guest A'))) 'A section heading cannot prove ownership of an exposed unlabeled peer button'
         # 1. Missing peer label with peer button visible must fail closed, never tap peer button for Member A
         $wsMiss = New-MockAndroidWorkspace -Name 'r2-an6-miss'
         $mockMiss = New-MockAndroidAppHarness -Workspace $wsMiss -Behavior @{ MissingPeerLabelWithButton = $true }
@@ -2157,6 +2212,8 @@ try {
         }
         Assert-Equal $resGate.ExitCode 2 "Transient fake success during async DB gate caught with exit 2"
         Assert-Equal $resGate.Receipt['case_error'] 'OFFLINE_FAKE_SUCCESS' "Caught OFFLINE_FAKE_SUCCESS during DB gate"
+        Assert-Equal $resGate.Receipt['steps']['step_b']['status'] 'PASS' 'Completed preparation retains PASS'
+        Assert-Equal $resGate.Receipt['steps']['step_c']['status'] 'FAIL' 'Offline failure belongs to the attempted step'
         Assert-Equal $resGate.Receipt['steps']['step_d']['attempted'] $false "Stopped before online retry"
 
         # Clean run with async gate records full duration, sample counts, and max gap
@@ -2178,6 +2235,17 @@ try {
         Assert-True ($obs['observed_duration_ms'] -ge 500) "Enforced full observation duration >= 500ms"
         Assert-True ($obs['during_gate_samples'] -ge 1) "Continued UI sampling during DB gate ($($obs['during_gate_samples']))"
         Assert-True ($obs['max_gap_ms'] -ge 0) "Recorded max_gap_ms ($($obs['max_gap_ms']))"
+
+        # A delayed poll can first collect a process after it already exited over budget.
+        $lateHandle = [pscustomobject]@{
+            Proc = [pscustomobject]@{ HasExited = $true; ExitTime = [datetime]::UtcNow; ExitCode = 0 }
+            OutTask = [System.Threading.Tasks.Task]::CompletedTask
+            ErrTask = [System.Threading.Tasks.Task]::CompletedTask
+            StartedUtc = [datetime]::UtcNow.AddSeconds(-2)
+        }
+        $lateHandle.Proc | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+        $lateGate = Invoke-AndroidFixtureCommand -AsyncHandle $lateHandle -TimeoutSec 1
+        Assert-Equal $lateGate.TimedOut $true 'Exit after the gate deadline is a timeout even when already reaped'
     }
 
     Invoke-Control 'android_r2_an8_shared_deadline_for_tap_wait_and_post_scroll_match' {
@@ -2282,7 +2350,7 @@ try {
         Assert-Equal $evType.gate_error 'GATE_OUTPUT_INVALID' "Test-AndroidGateOutcome returns GATE_OUTPUT_INVALID for wrong field type"
     }
 
-    Invoke-Control 'android_r2_an12_redacted_native_xml_selectors' {
+    Invoke-Control 'android_r2_an12_synthetic_android_xml_selectors' {
         # Realistic nested Android/Flutter hierarchy XML (FrameLayout -> ScrollView -> Card containers -> EditText/Buttons)
         $cardMemberChildren = (New-UiNodeXml -ContentDesc 'M' -Bounds '[100,1060][180,1140]') +
             (New-UiNodeXml -ContentDesc 'Member A' -Bounds '[210,1050][500,1110]') +
@@ -2318,6 +2386,53 @@ try {
         $authTree = Parse-AndroidUiXml -XmlText $authNested
         $submit = Find-AndroidUiNode -UiTree $authTree -ExactContentDesc 'Đăng Nhập' -RequireClickable -RequireEnabled
         Assert-Equal $submit.Bounds.top 840 "Nested auth XML selects exact submit Button rather than Tab"
+    }
+
+    if ($WithPostgres) {
+        Invoke-Control 'android_r3_an12_postgres_composite_cleanup' {
+            $sqlControl = @'
+import json
+import runpy
+import sys
+
+fx = runpy.run_path(sys.argv[1])
+docker = fx['_resolve_docker']()
+db = fx['_verify_docker_target'](docker)
+session, actor, other, request = (f'00000000-0000-4000-8000-{i:012}' for i in range(1, 5))
+marker = 'test-marker'
+setup = f"""
+SET search_path = pg_temp, pg_catalog;
+CREATE TEMP TABLE sessions (id uuid PRIMARY KEY, description text);
+CREATE TEMP TABLE audit_events (session_id uuid, actor_user_id uuid, action text, request_id uuid);
+CREATE TEMP TABLE operation_requests (
+  actor_user_id uuid, operation text, request_id uuid, result jsonb, payload_hash text,
+  PRIMARY KEY (actor_user_id, operation, request_id)
+);
+INSERT INTO sessions VALUES ('{session}', '{marker}');
+INSERT INTO audit_events VALUES ('{session}', '{actor}', 'RECORD_ATTENDANCE', '{request}');
+INSERT INTO operation_requests VALUES
+  ('{actor}', 'record_attendance', '{request}', '{{}}', ''),
+  ('{other}', 'record_attendance', '{request}', '{{}}', ''),
+  ('{actor}', 'start_session', '{request}', '{{}}', '');
+"""
+check = """
+SELECT json_build_object('operations', (SELECT json_agg(actor_user_id::text || ':' || operation ORDER BY actor_user_id, operation) FROM operation_requests),
+                         'audit', (SELECT count(*) FROM audit_events),
+                         'sessions', (SELECT count(*) FROM sessions));
+"""
+cleanup = fx['_cleanup_transaction_sql'](session, marker, 1, 0)
+actor_filter = 'AND o.actor_user_id = sma.actor_user_id'
+assert cleanup.count(actor_filter) == 1
+siblings = [f'{actor}:start_session', f'{other}:record_attendance']
+for sql, expected in ((cleanup, siblings), (cleanup.replace(actor_filter, ''), siblings[:1])):
+    targets, remaining = map(json.loads, fx['_sql'](docker, db, setup + sql + '\n' + check).splitlines())
+    assert len(targets['targets']) == 3 - len(expected), targets
+    assert remaining == {'operations': expected, 'audit': 0, 'sessions': 0}, remaining
+'@
+            $py = (Get-Command python -ErrorAction Stop).Source
+            $res = Invoke-ChildProcess -ExePath $py -Arguments @('-I', '-c', $sqlControl, $fixtureScriptPath)
+            Assert-Equal $res.ExitCode 0 'Real PostgreSQL cleanup preserved both sibling keys and exposed the actor-filter mutant'
+        }
     }
 
     Invoke-Control 'android_r2_an14_adb_shell_argument_joining_dump_verify' {
@@ -2385,6 +2500,12 @@ try {
         Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsTarg -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 "Seed r2-an15-targ"
         $clnTarg = Invoke-FixtureWithMockDocker -Workspace $wsTarg -Action 'cleanup' -FixtureLabel 'android-r1'
         Assert-Equal $clnTarg.ExitCode 1 "Cleanup targets={} exits 1"
+
+        $numericOp = '{"targets":[{"actor_user_id":"11111111-1111-4111-8111-111111111111","operation":null,"request_id":"22222222-2222-4222-8222-222222222222"}]}'
+        $wsType = New-MockAndroidWorkspace -Name 'r3-an15-type' -DbConfig @{ cleanup_targets_override_json = $numericOp }
+        Assert-Equal (Invoke-FixtureWithMockDocker -Workspace $wsType -Action 'seed' -FixtureLabel 'android-r1').ExitCode 0 'Seed invalid operation type control'
+        $invalid = Invoke-FixtureWithMockDocker -Workspace $wsType -Action 'cleanup' -FixtureLabel 'android-r1'
+        Assert-Equal (($invalid.StdOut | ConvertFrom-Json).code) 'SQL_INVALID_TARGETS_SCHEMA' 'Null operation type is a schema error'
     }
 } finally {
     if (Test-Path -LiteralPath $scratchDir) {
