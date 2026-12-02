@@ -151,7 +151,7 @@ Import-ScriptFunctionsFromAst -ScriptPath $runScriptPath -FunctionNames @(
     'Write-Utf8NoBomSafe', 'Resolve-SafeRepoFile', 'Resolve-SafeOutDir',
     'Test-AndroidExactInt', 'Parse-StrictSingleJsonObject', 'Invoke-AndroidFixtureCommand', 'Test-AndroidGateOutcome', 'Complete-AndroidGateEvaluation',
     'Get-AndroidReverse54321Snapshot', 'Test-AndroidReverse54321Active', 'Set-AndroidReverse54321', 'Remove-AndroidReverse54321',
-    'Assert-TextRedacted', 'New-StepStatusRecord', 'Get-ScopedPlayerRowRegion', 'Complete-PlayerCheckIn',
+    'Assert-TextRedacted', 'Save-AndroidUiXmlFailureArtifacts', 'New-StepStatusRecord', 'Get-ScopedPlayerRowRegion', 'Complete-PlayerCheckIn',
     'Invoke-AndroidLifecycleRun'
 )
 
@@ -1337,13 +1337,23 @@ try {
         Assert-Equal $tree.Nodes[2].Enabled $false "Disabled state preserved"
         Assert-Equal $tree.Nodes[3].Bounds.bounds_valid $false "Zero-area bounds invalid"
 
-        foreach ($badXml in @('', '<notHierarchy/>', '<hierarchy><node', '<!DOCTYPE foo><hierarchy/>')) {
+        $parseCases = @(
+            @{ Xml = ''; Subcode = 'XML_EMPTY' },
+            @{ Xml = '<notHierarchy/>'; Subcode = 'XML_ROOT_NOT_HIERARCHY' },
+            @{ Xml = '<hierarchy><node'; Subcode = 'XML_UNEXPECTED_EOF' },
+            @{ Xml = '<hierarchy><node text="ownera@example.test'; Subcode = 'XML_UNEXPECTED_EOF' },
+            @{ Xml = '<?xml version="1.0"?>'; Subcode = 'XML_EMPTY' },
+            @{ Xml = ('<hierarchy>' + [char]1 + '</hierarchy>'); Subcode = 'XML_INVALID_CHAR' },
+            @{ Xml = '<!DOCTYPE foo><hierarchy/>'; Subcode = 'XML_OTHER' }
+        )
+        foreach ($case in $parseCases) {
             $threw = $false
             try {
-                $null = Parse-AndroidUiXml -XmlText $badXml
+                $null = Parse-AndroidUiXml -XmlText $case.Xml
             } catch {
                 $threw = $true
                 Assert-Equal (Get-AndroidUiErrorCode -Exception $_.Exception) 'UI_XML_PARSE_FAILED' "Malformed/DTD XML fails with UI_XML_PARSE_FAILED"
+                Assert-Equal $_.Exception.Data['AndroidUiXmlSubcode'] $case.Subcode "Fixed XML detail code"
             }
             Assert-True $threw "Expected Parse-AndroidUiXml to fail"
         }
@@ -1469,6 +1479,61 @@ try {
             $toCode = Get-AndroidUiErrorCode -Exception $_.Exception
         }
         Assert-Equal $toCode 'UI_WAIT_TIMEOUT' "Deadline triggers UI_WAIT_TIMEOUT"
+    }
+
+    Invoke-Control 'android_ui_xml_parse_retry_with_shared_deadline' {
+        foreach ($mode in @('recovers', 'persistent', 'adb_timeout_after_parse', 'forbidden_after_parse')) {
+            $clock = @{ Now = [datetime]'2026-12-02T00:00:00Z'; Reads = 0; Conditions = 0 }
+            $deadline = $clock.Now.AddMilliseconds(120)
+            $waitArgs = @{
+                AdbExe = 'mock-adb'
+                DeviceSerial = 'emulator-5554'
+                DeadlineUtc = $deadline
+                PollIntervalMs = 50
+                UtcNowBlock = { $clock.Now }.GetNewClosure()
+                SleepBlock = { param($ms) $clock.Now = $clock.Now.AddMilliseconds($ms) }.GetNewClosure()
+                Condition = { param($tree) $clock.Conditions++; return $true }.GetNewClosure()
+                ForbiddenCondition = { param($tree) $mode -ceq 'forbidden_after_parse' }.GetNewClosure()
+                InjectedAdbRunner = {
+                    param($argv, $timeout, $tag)
+                    if ($timeout -gt ($deadline - $clock.Now).TotalMilliseconds) {
+                        throw 'ADB timeout exceeds original deadline'
+                    }
+                    if ($tag -ceq 'uiautomator-dump') {
+                        return [pscustomobject]@{ ExitCode = 0; StdOut = 'ok'; StdErr = '' }
+                    }
+                    $clock.Reads++
+                    if ($clock.Reads -eq 2 -and $mode -ceq 'adb_timeout_after_parse') {
+                        return [pscustomobject]@{ TimedOut = $true }
+                    }
+                    $xml = if ($clock.Reads -eq 1 -or $mode -ceq 'persistent') { '<hierarchy><node' } else { '<hierarchy/>' }
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = $xml; StdErr = '' }
+                }.GetNewClosure()
+            }
+            $result = $null
+            $code = ''
+            try { $result = Wait-AndroidUiCondition @waitArgs }
+            catch { $code = Get-AndroidUiErrorCode -Exception $_.Exception }
+            $expected = @{
+                recovers = ''
+                persistent = 'UI_XML_PARSE_FAILED'
+                adb_timeout_after_parse = 'UI_ADB_TIMEOUT'
+                forbidden_after_parse = 'UI_FORBIDDEN_STATE'
+            }
+            Assert-Equal $code $expected[$mode] "Final code for $mode"
+            if ($mode -ceq 'persistent') {
+                Assert-Equal $clock.Now $deadline "Persistent parse failure uses the original budget"
+                Assert-Equal $clock.Reads 3 "No additional read at the deadline"
+            } else {
+                Assert-Equal $clock.Reads 2 "Wait retried one malformed dump"
+            }
+            if ($mode -ceq 'recovers') {
+                Assert-True $result.Result "A valid sample after malformed XML satisfies the wait"
+                Assert-Equal $clock.Conditions 1 "Condition ran only on the valid sample"
+            } else {
+                Assert-Equal $clock.Conditions 0 "Failed samples and forbidden state cannot satisfy the wait"
+            }
+        }
     }
 
     Invoke-Control 'android_fixture_preflight_collision_and_gate_controls' {
@@ -1681,6 +1746,54 @@ try {
             $caughtLeak = $true
         }
         Assert-True $caughtLeak "Assert-TextRedacted catches raw UUID"
+    }
+
+    Invoke-Control 'android_e2e_xml_parse_private_artifact_and_step_a_retry' {
+        $email = 'ownera@example.test'
+        $password = 'CANARY_XML_PASSWORD_43&73'
+        $escapedPassword = [System.Security.SecurityElement]::Escape($password)
+        $badXml = '<?xml version="1.0"?><hierarchy>' +
+            '<node class="android.widget.EditText" text="' + $email + '" content-desc="' + $escapedPassword + '"/>' +
+            '<node class="android.widget.TextView" text="' + $escapedPassword + '" content-desc="ownera&#64;example.test"/>' +
+            '<node text="' + $email + $escapedPassword
+        $ws = New-MockAndroidWorkspace -Name 'e2e-xml-parse'
+        $mock = New-MockAndroidAppHarness -Workspace $ws
+        $injectedAt = [System.Collections.Generic.HashSet[int]]::new()
+        $adb = {
+            param($argv, $timeout, $tag)
+            $res = & $mock.AdbRunner $argv $timeout $tag
+            $typed = $mock.State.TypedInputs.Count
+            if ($tag -ceq 'uiautomator-read' -and $mock.State.Screen -ceq 'auth_login' -and
+                $typed -in @(1, 2) -and $injectedAt.Add($typed)) {
+                return [pscustomobject]@{ ExitCode = 0; StdOut = $badXml; StdErr = '' }
+            }
+            return $res
+        }.GetNewClosure()
+
+        $res = Invoke-AndroidLifecycleRun -RepoRoot $ws.Root -FixtureLabel 'android-r1' -Label 'ctrl-xml-parse' -OutDir '.build/out-e2e' -DeviceSerial 'emulator-5554' -PackageName 'com.badmintonhub.badminton_hub' -AdbPath '' -OwnerEmail $email -OwnerPassword $password -StepTimeoutMs 5000 -GateTimeoutSeconds 20 -KeepAliveDrainSeconds 0 -DryRun:$false -InjectedAdbRunner $adb -InjectedFixtureRunner $mock.FixtureRunner -InjectedSleepBlock $mock.SleepBlock -InjectedUtcNowBlock $mock.UtcNowBlock
+        Assert-Equal $res.ExitCode 0 "Step a recovered from malformed XML at both login reads"
+        Assert-True $res.Receipt.cleanup.ui_dump_verified_absent "Native dump cleanup is still required"
+        $receiptText = [System.IO.File]::ReadAllText((Join-Path $ws.Root $res.Receipt.receipt_path))
+        $receipt = $receiptText | ConvertFrom-Json -AsHashtable
+        Assert-Equal $receipt.ui_xml_parse_failures.Count 2 "Two failed samples recorded"
+        Assert-Equal $receipt.ui_xml_parse_failures[0].wait_tag 'login_password_field' "Direct password field dump retried"
+        Assert-Equal $receipt.ui_xml_parse_failures[1].wait_tag 'login_submit_button' "Scroll lookup retried without consuming a swipe"
+        foreach ($diag in $receipt.ui_xml_parse_failures) {
+            Assert-Equal $diag.subcode 'XML_UNEXPECTED_EOF' "Fixed parse subcode"
+            Assert-Equal $diag.length_chars $badXml.Length "Original input length only"
+            Assert-Equal $diag.has_xml_declaration $true "XML declaration recorded"
+            Assert-True ($diag.artifact_path -cmatch '^\.build/bh07-android-lifecycle/private/run-[a-f0-9]{12}/ui-xml-[12]\.xml$') "Repo-relative private path"
+            $artifact = [System.IO.File]::ReadAllText((Join-Path $ws.Root $diag.artifact_path))
+            foreach ($secret in @($email, $password, $escapedPassword, 'ownera&#64;example.test')) {
+                Assert-True (-not ($artifact.Contains($secret) -or $receiptText.Contains($secret))) "Diagnostic output omits credential representations"
+            }
+            [xml]$copy = $artifact
+            $edit = $copy.SelectSingleNode('//node[@class="android.widget.EditText"]')
+            Assert-True ($null -ne $edit -and -not $edit.HasAttribute('text') -and -not $edit.HasAttribute('content-desc')) "EditText values removed"
+            $label = $copy.SelectSingleNode('//node[@class="android.widget.TextView"]')
+            Assert-Equal $label.GetAttribute('text') '<redacted>' "Other text replaced with a fixed marker"
+            Assert-Equal $label.GetAttribute('content-desc') '<redacted>' "Other content-desc replaced with a fixed marker"
+        }
     }
 
     Invoke-Control 'android_isolated_single_line_mutants' {

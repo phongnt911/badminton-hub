@@ -3,6 +3,7 @@
 # Never logs private values (passwords, raw XML, raw UUIDs, or secret inputs).
 
 $script:AndroidUiDumpDevicePath = '/data/local/tmp/bh07_ui_dump_default.xml'
+$script:AndroidUiXmlFailures = $null
 
 function Set-AndroidUiDumpDevicePath {
     param([string]$RunToken)
@@ -38,11 +39,13 @@ function Remove-AndroidUiDumpFile {
 function Fail-AndroidUi {
     param(
         [string]$Code,
-        [string]$Message
+        [string]$Message,
+        [string]$XmlSubcode
     )
     $safeCode = if ([string]::IsNullOrWhiteSpace($Code)) { 'UI_UNEXPECTED_ERROR' } else { $Code }
     $ex = [System.InvalidOperationException]::new("ANDROID_UI:${safeCode}: $Message")
     $ex.Data['AndroidUiErrorCode'] = $safeCode
+    if ($XmlSubcode) { $ex.Data['AndroidUiXmlSubcode'] = $XmlSubcode }
     throw $ex
 }
 
@@ -360,27 +363,41 @@ function Parse-AndroidUiBounds {
     }
 }
 
-function Parse-AndroidUiXml {
-    param([string]$XmlText)
-    if ([string]::IsNullOrWhiteSpace($XmlText)) {
-        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'UI hierarchy XML is empty'
-    }
-
-    $doc = [System.Xml.XmlDocument]::new()
-    $doc.XmlResolver = $null
+function New-AndroidUiXmlReaderSettings {
     $settings = [System.Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
     $settings.IgnoreComments = $true
     $settings.IgnoreProcessingInstructions = $false
+    return $settings
+}
 
+function Parse-AndroidUiXml {
+    param([string]$XmlText)
+    if ([string]::IsNullOrWhiteSpace($XmlText)) {
+        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'UI hierarchy XML is empty' -XmlSubcode 'XML_EMPTY'
+    }
+
+    $doc = [System.Xml.XmlDocument]::new()
+    $doc.XmlResolver = $null
     $sr = [System.IO.StringReader]::new($XmlText)
     $reader = $null
     try {
-        $reader = [System.Xml.XmlReader]::Create($sr, $settings)
+        $reader = [System.Xml.XmlReader]::Create($sr, (New-AndroidUiXmlReaderSettings))
         $doc.Load($reader)
     } catch {
-        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'Malformed or disallowed UI hierarchy XML'
+        $subcode = 'XML_OTHER'
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [System.Xml.XmlException]) {
+            if ($cause.Message -match 'invalid (?:XML )?character|cannot be included in a name') {
+                $subcode = 'XML_INVALID_CHAR'
+            } elseif ($cause.Message -match 'unexpected end of file|unclosed elements|^There is an unclosed literal string\.') {
+                $subcode = 'XML_UNEXPECTED_EOF'
+            } elseif ($cause.Message -match '^Root element is missing\.') {
+                $subcode = 'XML_EMPTY'
+            }
+        }
+        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'Malformed or disallowed UI hierarchy XML' -XmlSubcode $subcode
     } finally {
         if ($null -ne $reader) { $reader.Dispose() }
         $sr.Dispose()
@@ -388,7 +405,7 @@ function Parse-AndroidUiXml {
 
     $root = $doc.DocumentElement
     if ($null -eq $root -or $root.Name -cne 'hierarchy') {
-        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'Root XML element must be <hierarchy>'
+        Fail-AndroidUi 'UI_XML_PARSE_FAILED' 'Root XML element must be <hierarchy>' -XmlSubcode 'XML_ROOT_NOT_HIERARCHY'
     }
 
     $nodes = [System.Collections.Generic.List[object]]::new()
@@ -454,6 +471,54 @@ function Parse-AndroidUiXml {
     }
 }
 
+function ConvertTo-AndroidUiDiagnosticXml {
+    param([string]$XmlText)
+
+    # Reconstruct structural data from the readable prefix. Raw XML, comments,
+    # character data and free-form attributes never cross the artifact boundary.
+    $sr = [System.IO.StringReader]::new($XmlText)
+    $reader = $null
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add('<ui-dump-prefix>')
+    try {
+        $reader = [System.Xml.XmlReader]::Create($sr, (New-AndroidUiXmlReaderSettings))
+        while ($lines.Count -le 512 -and $reader.Read()) {
+            if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+            if ($reader.Depth -eq 0) {
+                if ($reader.Name -cne 'hierarchy') { break }
+                [void]$lines.Add('  <hierarchy/>')
+                continue
+            }
+            if ($reader.Name -cne 'node') { continue }
+            $attrs = @("depth=""$($reader.Depth)""")
+            $class = $reader.GetAttribute('class')
+            if ($class -cmatch '\Aandroid(?:x)?(?:\.[A-Za-z0-9_$]+){1,8}\z') {
+                $attrs += "class=""$class"""
+            }
+            $bounds = $reader.GetAttribute('bounds')
+            if ($bounds -cmatch '\A\[\d{1,5},\d{1,5}\]\[\d{1,5},\d{1,5}\]\z') {
+                $attrs += "bounds=""$bounds"""
+            }
+            if ($class -cnotmatch 'EditText$') {
+                foreach ($attribute in @('text', 'content-desc')) {
+                    if ($null -ne $reader.GetAttribute($attribute)) {
+                        $attrs += "$attribute=""&lt;redacted&gt;"""
+                    }
+                }
+            }
+            [void]$lines.Add("  <node $($attrs -join ' ')/>")
+        }
+    } catch {
+        if ($_.Exception.GetBaseException() -isnot [System.Xml.XmlException]) { throw }
+        # The malformed part and unread suffix are intentionally omitted.
+    } finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+        $sr.Dispose()
+    }
+    [void]$lines.Add('</ui-dump-prefix>')
+    return ($lines -join [Environment]::NewLine)
+}
+
 function Get-RemainingDeadlineMs {
     param(
         [Nullable[datetime]]$DeadlineUtc,
@@ -499,7 +564,28 @@ function Get-AndroidUiDump {
         Fail-AndroidUi 'UI_WAIT_TIMEOUT' "UI dump finished past shared deadline for '$WaitTag'"
     }
 
-    $parsed = Parse-AndroidUiXml -XmlText $catRes.StdOut
+    try {
+        $parsed = Parse-AndroidUiXml -XmlText $catRes.StdOut
+    } catch {
+        if ($null -ne $script:AndroidUiXmlFailures -and (Get-AndroidUiErrorCode -Exception $_.Exception) -ceq 'UI_XML_PARSE_FAILED') {
+            $diag = [ordered]@{
+                wait_tag            = $WaitTag
+                subcode             = $_.Exception.Data['AndroidUiXmlSubcode']
+                length_chars        = $catRes.StdOut.Length
+                has_xml_declaration = $catRes.StdOut -cmatch '\A\uFEFF?\s*<\?xml(?=\s)'
+                artifact_path       = $null
+                artifact_error      = $null
+            }
+            try {
+                $safeXml = ConvertTo-AndroidUiDiagnosticXml -XmlText $catRes.StdOut
+            } catch {
+                $safeXml = $null
+                $diag.artifact_error = 'XML_REDACTION_FAILED'
+            }
+            [void]$script:AndroidUiXmlFailures.Add([pscustomobject]@{ Receipt = $diag; Xml = $safeXml })
+        }
+        throw
+    }
     if ($null -ne $DeadlineUtc -and ((& $nowFn) -gt [datetime]$DeadlineUtc)) {
         Fail-AndroidUi 'UI_WAIT_TIMEOUT' "UI dump parse finished past shared deadline for '$WaitTag'"
     }
@@ -780,29 +866,38 @@ function Wait-AndroidUiCondition {
         $deadlineUtc = (& $nowFn).AddMilliseconds($TimeoutMs)
     }
 
+    $lastParseError = $null
     while ($true) {
-        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $deadlineUtc -WaitTag $WaitTag -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $nowFn
-
-        if ($null -ne $ForbiddenCondition) {
-            $isForbidden = & $ForbiddenCondition $tree
-            if ($isForbidden) {
-                Fail-AndroidUi 'UI_FORBIDDEN_STATE' "Forbidden UI state observed ($ForbiddenTag) while waiting for '$WaitTag'"
-            }
+        $tree = $null
+        try {
+            $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $deadlineUtc -WaitTag $WaitTag -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $nowFn
+            $lastParseError = $null
+        } catch {
+            $code = Get-AndroidUiErrorCode -Exception $_.Exception
+            if ($code -ceq 'UI_WAIT_TIMEOUT' -and $null -ne $lastParseError) { throw $lastParseError }
+            if ($code -cne 'UI_XML_PARSE_FAILED') { throw }
+            $lastParseError = $_.Exception
         }
 
-        $matched = & $Condition $tree
-        if ($matched) {
-            if ((& $nowFn) -gt $deadlineUtc) {
-                Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Condition matched past shared deadline waiting for '$WaitTag'"
+        if ($null -ne $tree) {
+            if ($null -ne $ForbiddenCondition -and (& $ForbiddenCondition $tree)) {
+                Fail-AndroidUi 'UI_FORBIDDEN_STATE' "Forbidden UI state observed ($ForbiddenTag) while waiting for '$WaitTag'"
             }
-            return [pscustomobject]@{
-                Tree   = $tree
-                Result = $matched
+            $matched = & $Condition $tree
+            if ($matched) {
+                if ((& $nowFn) -gt $deadlineUtc) {
+                    Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Condition matched past shared deadline waiting for '$WaitTag'"
+                }
+                return [pscustomobject]@{
+                    Tree   = $tree
+                    Result = $matched
+                }
             }
         }
 
         $remainingAfter = [int][Math]::Floor(($deadlineUtc - (& $nowFn)).TotalMilliseconds)
         if ($remainingAfter -le 0) {
+            if ($null -ne $lastParseError) { throw $lastParseError }
             Fail-AndroidUi 'UI_WAIT_TIMEOUT' "Timed out waiting for '$WaitTag'"
         }
         $sleepMs = [Math]::Min($PollIntervalMs, $remainingAfter)
@@ -833,12 +928,23 @@ function Find-AndroidUiNodeWithScroll {
         [string]$TargetTag = 'scroll_target',
         [scriptblock]$InjectedAdbRunner = $null,
         [scriptblock]$SleepBlock = $null,
-        [scriptblock]$UtcNowBlock = $null
+        [scriptblock]$UtcNowBlock = $null,
+        [switch]$RetryXmlParse
     )
     $nowFn = if ($null -ne $UtcNowBlock) { $UtcNowBlock } else { { [datetime]::UtcNow } }
     $sharedDeadline = if ($null -ne $DeadlineUtc) { [datetime]$DeadlineUtc } else { (& $nowFn).AddMilliseconds([Math]::Max(100, $TimeoutMs)) }
     for ($attempt = 0; $attempt -le $MaxSwipes; $attempt++) {
-        $tree = Get-AndroidUiDump -AdbExe $AdbExe -DeviceSerial $DeviceSerial -TimeoutMs $TimeoutMs -DeadlineUtc $sharedDeadline -WaitTag $TargetTag -InjectedAdbRunner $InjectedAdbRunner -UtcNowBlock $nowFn
+        $dumpArgs = @{
+            AdbExe = $AdbExe; DeviceSerial = $DeviceSerial; TimeoutMs = $TimeoutMs
+            DeadlineUtc = $sharedDeadline; WaitTag = $TargetTag
+            InjectedAdbRunner = $InjectedAdbRunner; UtcNowBlock = $nowFn
+        }
+        $tree = if ($RetryXmlParse) {
+            # Check inside the poll so a retry that consumes the budget keeps the parse error.
+            (Wait-AndroidUiCondition @dumpArgs -Condition { $true } -SleepBlock $SleepBlock).Tree
+        } else {
+            Get-AndroidUiDump @dumpArgs
+        }
         $findArgs = @{
             UiTree       = $tree
             SearchFields = $SearchFields

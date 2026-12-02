@@ -629,6 +629,42 @@ function Assert-TextRedacted {
     }
 }
 
+function Save-AndroidUiXmlFailureArtifacts {
+    param([string]$RepoRoot, [string]$InvocationId, $Failures, [string[]]$Canaries)
+
+    $privateRootRel = '.build/bh07-android-lifecycle/private'
+    $runPrivateRel = "$privateRootRel/run-$InvocationId"
+    $directoryReady = $false
+    for ($i = 0; $i -lt $Failures.Count; $i++) {
+        $failure = $Failures[$i]
+        if ($null -eq $failure.Xml) { continue }
+        try {
+            Assert-TextRedacted -Text $failure.Xml -Canaries $Canaries
+        } catch {
+            $failure.Receipt.artifact_error = 'XML_REDACTION_FAILED'
+            continue
+        }
+        try {
+            if (-not $directoryReady) {
+                # Preflight already verified the owner-only ACL/mode on this fixture directory.
+                foreach ($relativeDir in @('.build', '.build/bh07-android-lifecycle', $privateRootRel)) {
+                    $parent = Get-Item -LiteralPath (Join-Path $RepoRoot $relativeDir) -Force
+                    if (-not $parent.PSIsContainer -or ($parent.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                        throw 'Unsafe private XML diagnostic directory'
+                    }
+                }
+                New-Item -ItemType Directory -Path (Join-Path $RepoRoot $runPrivateRel) | Out-Null
+                $directoryReady = $true
+            }
+            $artifactRel = "$runPrivateRel/ui-xml-$($i + 1).xml"
+            Write-Utf8NoBomSafe -FilePath (Join-Path $RepoRoot $artifactRel) -Content $failure.Xml
+            $failure.Receipt.artifact_path = $artifactRel
+        } catch {
+            $failure.Receipt.artifact_error = 'XML_ARTIFACT_WRITE_FAILED'
+        }
+    }
+}
+
 function New-StepStatusRecord {
     param([string]$Name)
     return [ordered]@{
@@ -1022,6 +1058,9 @@ function Invoke-AndroidLifecycleRun {
     $runCategory = 'PASS'
     $caseError = $null
 
+    $xmlFailures = [System.Collections.Generic.List[object]]::new()
+    $previousXmlFailures = $script:AndroidUiXmlFailures
+    $script:AndroidUiXmlFailures = $xmlFailures
     try {
         if ($ExpectedAvdName -cnotin @('bh07_api36')) {
             Fail-RunnerGuard 'GUARD_INVALID_AVD' '-ExpectedAvdName must be an approved emulator AVD (bh07_api36)'
@@ -1100,7 +1139,7 @@ function Invoke-AndroidLifecycleRun {
             Fail-AndroidUi 'UI_ADB_COMMAND_FAILED' 'Launching app failed'
         }
 
-        $guestHomeWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'guest_home' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
+        $guestHomeWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'guest_home' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -RegexContentDesc '^Tài Khoản(?:\r?\n|$)') -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách')
@@ -1108,7 +1147,7 @@ function Invoke-AndroidLifecycleRun {
         $accountTabNode = Find-AndroidUiNode -UiTree $guestHomeWait.Tree -RegexContentDesc '^Tài Khoản(?:\r?\n|$)' -TargetTag 'account_tab'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $accountTabNode -TargetTag 'account_tab' -InjectedAdbRunner $InjectedAdbRunner
 
-        $accountGuestWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'account_guest' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
+        $accountGuestWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'account_guest' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Bạn đang xem dưới dạng khách') -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đăng Nhập / Đăng Ký')
@@ -1116,7 +1155,7 @@ function Invoke-AndroidLifecycleRun {
         $loginEntryBtn = Find-AndroidUiNode -UiTree $accountGuestWait.Tree -ExactContentDesc 'Đăng Nhập / Đăng Ký' -TargetTag 'login_entry_btn'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $loginEntryBtn -TargetTag 'login_entry_btn' -InjectedAdbRunner $InjectedAdbRunner
 
-        $authScreenWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'auth_screen' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
+        $authScreenWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'auth_screen' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Email' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText') -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Mật khẩu' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText')
@@ -1128,17 +1167,17 @@ function Invoke-AndroidLifecycleRun {
         Send-AndroidText -AdbExe $adbExe -DeviceSerial $DeviceSerial -Text $OwnerEmail -FieldTag 'login_email' -Sensitive -InjectedAdbRunner $InjectedAdbRunner
         & $sleepFn 250
 
-        $pwTree = Get-AndroidUiDump -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -InjectedAdbRunner $InjectedAdbRunner
+        $pwTree = (Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'login_password_field' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition { $true }).Tree
         $pwField = Find-AndroidUiNode -UiTree $pwTree -ExactContentDesc 'Mật khẩu' -SearchFields @('ContentDesc', 'Hint', 'Text') -ClassName 'android.widget.EditText' -TargetTag 'login_password_field'
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $pwField -TargetTag 'login_password_field' -InjectedAdbRunner $InjectedAdbRunner
         & $sleepFn 250
         Send-AndroidText -AdbExe $adbExe -DeviceSerial $DeviceSerial -Text $resolvedPassword -FieldTag 'login_password' -Sensitive -InjectedAdbRunner $InjectedAdbRunner
         & $sleepFn 250
 
-        $submitFound = Find-AndroidUiNodeWithScroll -AdbExe $adbExe -DeviceSerial $DeviceSerial -ExactContentDesc 'Đăng Nhập' -RequireClickable -RequireEnabled -Direction 'Down' -MaxSwipes 2 -TimeoutMs $StepTimeoutMs -TargetTag 'login_submit_button' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn
+        $submitFound = Find-AndroidUiNodeWithScroll -AdbExe $adbExe -DeviceSerial $DeviceSerial -ExactContentDesc 'Đăng Nhập' -RequireClickable -RequireEnabled -Direction 'Down' -MaxSwipes 2 -TimeoutMs $StepTimeoutMs -TargetTag 'login_submit_button' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -RetryXmlParse
         Invoke-AndroidTapNode -AdbExe $adbExe -DeviceSerial $DeviceSerial -Node $submitFound.Node -TargetTag 'login_submit_button' -InjectedAdbRunner $InjectedAdbRunner
 
-        $authedAccountWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'owner_authenticated' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -Condition ({
+        $authedAccountWait = Wait-AndroidUiCondition -AdbExe $adbExe -DeviceSerial $DeviceSerial -TimeoutMs $StepTimeoutMs -WaitTag 'owner_authenticated' -InjectedAdbRunner $InjectedAdbRunner -SleepBlock $sleepFn -UtcNowBlock $nowUtcFn -Condition ({
             param($t)
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc $OwnerEmail) -and
             (Test-AndroidUiHasNode -UiTree $t -ExactContentDesc 'Đã xác thực')
@@ -1537,6 +1576,7 @@ function Invoke-AndroidLifecycleRun {
             }
         }
     } finally {
+        $script:AndroidUiXmlFailures = $previousXmlFailures
         if ($deviceReady) {
             if ($reverseSnapshotTaken) {
                 try {
@@ -1595,6 +1635,7 @@ function Invoke-AndroidLifecycleRun {
     }
 
     $finishedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    Save-AndroidUiXmlFailureArtifacts -RepoRoot $RepoRoot -InvocationId $invocationId -Failures $xmlFailures -Canaries @($resolvedPassword, $OwnerEmail)
 
     $reverseOk = if ($reverseSnapshotTaken) { $cleanupReverseRestored } else { $true }
     $dumpOk = if ($deviceReady) { $cleanupDumpVerifiedAbsent } else { $true }
@@ -1659,6 +1700,7 @@ function Invoke-AndroidLifecycleRun {
         ui_lib_sha256             = $uiLibSha256
         fixture_script_sha256     = $fixtureSha256
         steps                     = $steps
+        ui_xml_parse_failures     = @($xmlFailures | ForEach-Object { $_.Receipt })
         offline_observation       = $offlineObservation
         gates                     = [ordered]@{
             offline               = $offlineGateReceipt

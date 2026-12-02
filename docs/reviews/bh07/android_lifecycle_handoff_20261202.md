@@ -1,7 +1,7 @@
 # Bàn giao kỹ thuật: Harness kiểm thử vòng đời Android emulator (BH-07 V2 Giai đoạn 1 — Chờ review)
 
-- **Trạng thái:** Chờ review (người triển khai không tự ghi Đạt; runtime emulator/ADB/Docker/SQL thật chưa chạy)
-- **Người triển khai:** Antigravity (AGY — Vòng sửa 2/2, vòng sửa cuối của AGY)
+- **Trạng thái** — Runtime emulator đến r3 chưa qua step a. Bản sửa tiếp theo mới kiểm tĩnh, xem mục 8. Toàn V2 Android/BH-07/V8 chưa nghiệm thu.
+- **Người triển khai** — AGY thực hiện vòng sửa 2/2. Codex sửa trực tiếp, không độc lập, sau vòng 3 và sau runtime r1–r3.
 - **Nhánh và mốc lịch sử:**
   - Nhánh: `feat/bh07-completion-local`
   - Base trước giai đoạn 1 (lịch sử): `bd7ffed1f70f8d8ac6731af7cbc9e00651ba8620` (`bd7ffed`)
@@ -11,7 +11,7 @@
   - **Mốc bàn giao trước commit:** AGY giao bản sửa từ working tree trên `456508b`.
   - **Mốc AGY được review vòng 3:** `44af3a89f7daeaf591524dd0c82ceaa03af362f5` (`44af3a8`), parent `8f8ab20`. Commit này chứa đúng 5 file trong phạm vi. Bốn hash bên dưới là của mốc này, khớp `.build/android-review/controls_r2_44af3a8.log` (40/40, exit 0).
 - **Ngày cập nhật:** 2026-12-02
-- **Phạm vi thay đổi:** Chỉ cập nhật đúng 5 file được phép thuộc gói dưới `scripts/bh07_android/` và `docs/reviews/bh07/android_lifecycle_handoff_20261202.md`. **Không** sửa app (`lib/`), backend/migration (`supabase/`), `AGENTS.md`, hay bất kỳ file/evidence nào khác.
+- **Phạm vi lịch sử của AGY** — Năm file tại `44af3a8` được liệt kê ở mục 1. Bản sửa sau runtime nằm ở mục 8 và báo cáo review.
 
 ---
 
@@ -209,7 +209,7 @@ Vòng sửa 1 (mốc `6c82754`) có `27/27 PASS` ở controls và còn mở `6 P
 4. **Cửa sổ quan sát UI dùng polling XML:** Runner lấy mẫu XML suốt `OfflineObserveWindowMs` (`1500ms`) và đồng thời trong lúc gate DB offline chạy (`offline_observation`), cộng kiểm `pre_reconnect`, nhưng **không** bắt được thành công/toast thoáng qua nếu xuất hiện và tự biến mất hoàn toàn giữa hai lần poll XML.
 5. **Credential test qua `adb shell input text`:** Mật khẩu fixture (`ownera@example.test`) đi qua tham số dòng lệnh của `adb shell input text` trong lúc nhập liệu (không dùng secret thật; không ghi vào log, error JSON hay receipt).
 
-### Danh mục `NOT RUN`
+### Danh mục `NOT RUN` tại thời điểm bàn giao AGY
 - **Đối chiếu `request_id` và `payload` giống hệt nhau giữa lần bấm hoàn tất offline (request A) và lần retry online (request B):** `NOT RUN`.
 - **Thành công thoáng qua xuất hiện và biến mất hoàn toàn giữa hai lần poll XML trong pha offline / giữa gate DB:** `NOT RUN`.
 - **Chưa chạy runtime thật trên Android emulator (`emulator-5554` / `bh07_api36`) hoặc `adb` thật** (gồm guard AVD/manifest/APK thật, luồng a–f, cây native thực tế, khóa cross-process thật, thao tác `reverse` và xóa kiểm XML qua `adb.exe` thật).
@@ -227,4 +227,36 @@ Nếu seed mất phản hồi và cleanup chưa thấy hàng sở hữu, giữ j
 
 ## Điều phối viên kiểm sau Codex sửa trực tiếp vòng 3 (02/12/2026)
 
-Trên working tree chứa bản sửa trực tiếp của Codex (không độc lập): controls 40/40 PASS exit 0; `-DryRun` exit 0; `py_compile` OK; controls `-WithPostgres` 41/41 PASS exit 0, gồm `android_r3_an12_postgres_composite_cleanup` trên bảng TEMP (`search_path = pg_temp`, UUID tổng hợp) với fingerprint DB trước/sau giống hệt (21 bảng/92 dòng, sha256 `9c0430c7721e`). AN12 còn phần mẫu XML native từ emulator, chỉ có ở runtime thật (NOT RUN).
+Trên working tree chứa bản sửa trực tiếp của Codex (không độc lập), controls 40/40 PASS exit 0, `-DryRun` exit 0 và `py_compile` OK. Controls `-WithPostgres` 41/41 PASS exit 0, gồm `android_r3_an12_postgres_composite_cleanup` trên bảng TEMP (`search_path = pg_temp`, UUID tổng hợp) với fingerprint DB trước/sau giống hệt (21 bảng/92 dòng, sha256 `9c0430c7721e`). Kết quả này có trước runtime r1–r3 và bản sửa ở mục 8.
+
+## 8. Sửa trực tiếp sau runtime r1–r3
+
+**Codex sửa trực tiếp, không độc lập.** r1 và r2b dừng ở `UI_XML_PARSE_FAILED` tại step a. r2 dừng `SEED_FAILED` vì trùng nhãn fixture với r1. r3 có watcher adb chạy song song và dừng `UI_ADB_TIMEOUT`. Mẫu native màn Khách đã đọc được. AN12 P2 còn mở cho kiểm selector trên XML native đã lọc từ các màn hình cần kiểm. [Đối chiếu step a trong review](android_lifecycle_review_r1_20261202.md#sửa-trực-tiếp-sau-runtime-r1r3)
+
+### Chạy kiểm chứng
+
+Từ thư mục gốc repo, ghi exit code và SHA-256 của bốn script cho từng kết quả. Kỳ vọng 42 controls, `failed_controls=0` và DryRun có `ok=true`. Bản sửa mục này chưa chạy PowerShell.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_controls.ps1
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -DryRun
+Get-FileHash -Algorithm SHA256 scripts/bh07_android/android_ui.ps1,scripts/bh07_android/android_lifecycle_run.ps1,scripts/bh07_android/android_lifecycle_controls.ps1,scripts/bh07_android/android_lifecycle_fixture.py
+```
+
+Nếu mẫu Khách còn trên máy điều phối, kiểm parser trực tiếp. Lệnh chỉ in số node, kỳ vọng 25 với mẫu đã báo cáo.
+
+```powershell
+pwsh -NoProfile -Command '. ./scripts/bh07_android/android_ui.ps1; (Parse-AndroidUiXml -XmlText ([IO.File]::ReadAllText((Join-Path (Get-Location).Path ".build/android-runtime/diag/native_dump.xml")))).NodeCount'
+```
+
+**Mỗi lượt runtime phải dùng `-FixtureLabel` riêng.** Chọn một nhãn chưa dùng trong `android`, `android-r1` đến `android-r9`, kể cả khi lượt trước đã xác minh fixture vắng. Journal đã scrub và receipt cũ vẫn chặn seed lại cùng nhãn. Giữ các chứng từ đó để đối chiếu. Nếu hết nhãn, dừng trước khi gọi runner. Chạy một runner trên emulator, tắt watcher adb, chuẩn bị APK/manifest theo mục 7 và chụp fingerprint trước/sau theo runbook. Ví dụ dưới đây dùng `android-r4` nếu nhãn đó còn trống.
+
+```powershell
+pwsh -NoProfile -File scripts/bh07_android/android_lifecycle_run.ps1 -FixtureLabel android-r4 -Label android-runtime-r4
+```
+
+### Artifact XML private
+
+Kiểm `ui_xml_parse_failures` trong receipt nếu có retry hoặc lỗi parse. `artifact_path` tính từ gốc repo. File nằm tại `.build/bh07-android-lifecycle/private/run-<invocation>/ui-xml-<n>.xml` dưới ACL/mode riêng đã xác minh ở preflight và được ghi sau cleanup. Chỉ giữ bản dựng XML đã che trong `.build/` bị Git bỏ qua, kể cả khi retry thành công. Xóa các file chẩn đoán của lượt sau khi điều phối viên phân tích xong. Giữ receipt và journal đã scrub theo quy trình hiện có. `cleanup.ui_dump_verified_absent` vẫn chứng minh xóa file XML thô trên emulator. `artifact_error` có mã cố định nếu ghi hoặc kiểm che thất bại.
+
+**Cập nhật sau controls r4.** Codex sửa trực tiếp sau lượt 41/42 PASS của điều phối viên. XML bị cắt giữa giá trị thuộc tính trả `XML_UNEXPECTED_EOF`. Tài liệu thiếu phần tử gốc trả `XML_EMPTY` khi .NET báo `Root element is missing.` Hai mẫu này đã vào control đơn vị. Codex chạy lại 42/42 PASS (`failed_controls=0`, exit 0) và `-DryRun` trả exit 0, `ok=true`. Hai SHA-256 thay đổi so với log r4 là `android_ui` `9fd09838ced01b2a15d7a9be6941a29a7f1a74d1568bcea2144a7caa184a00b7` và `android_lifecycle_controls` `546663765cd6d990cfa890e479f2eb70acfbeb487f2a2e95d890d22507d33fa5`. Runtime emulator vẫn `NOT RUN` với bản sửa này.
